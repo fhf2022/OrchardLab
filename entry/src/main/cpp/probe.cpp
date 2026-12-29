@@ -141,6 +141,7 @@ void addressSpace(const Report& r)
             r.check("recycle", workers.recycled, 0, "shm::alloc");
             r.check("unmap", workers.released, workers.error, "shm::release_arena");
             r.check("disconnect", compact.disconnect, 0, "2 + 7 · EOF");
+            r.check("stream", compact.stream, 0, "2 × 16 frames · 64 Mach IPC");
         }
     }
     if (compact.released) {

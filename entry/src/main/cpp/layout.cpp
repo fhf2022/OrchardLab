@@ -499,6 +499,16 @@ CompactResult inspectCompact()
                     recovery.imports == 4 && recovery.frames == 1 &&
                     recovery.values[0] == -1 && recovery.values[1] == 579 &&
                     recovery.released && recovery.rightsReleased;
+                if (result.disconnect) {
+                    launch.interactive = true;
+                    launch.rounds = streamRounds;
+                    const auto stream = runWorkers(false, launch);
+                    result.stream = stream.isolated && stream.reaped && stream.released && stream.recycled &&
+                        stream.rightsReleased && stream.surfacesReleased && stream.seeds && stream.handoff &&
+                        stream.started == 2 && stream.imports == 4 * streamRounds &&
+                        stream.replies == 4 * streamRounds && stream.messages == stream.replies &&
+                        stream.retries == stream.replies && stream.frames == 2 * streamRounds;
+                }
             }
         }
         // A large virtual allocation only. No physical pages from this request are touched.

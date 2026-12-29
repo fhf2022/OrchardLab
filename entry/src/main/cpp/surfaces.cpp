@@ -50,22 +50,29 @@ bool CpuSurface::open()
         layout.alloc_size < props.offset + sizeof(GuestFrame) + sizeof after) return false;
     auto* start = static_cast<uint8_t*>(base) + layout.offset;
     frame = reinterpret_cast<GuestFrame*>(start);
-    writing = accessFrame(id, false, false, 1);
-    if (!writing) return false;
+    if (!beginWrite()) return false;
     memcpy(start - sizeof before, &before, sizeof before);
     memcpy(start + sizeof(GuestFrame), &after, sizeof after);
     return true;
+}
+
+bool CpuSurface::beginWrite()
+{
+    if (writing || !held || !frame) return false;
+    writing = accessFrame(id, false, false, seed);
+    return writing;
 }
 
 bool CpuSurface::complete()
 {
     if (!writing || !frame) return false;
     writing = false;
-    if (!accessFrame(id, true, false, 2) || !accessFrame(id, false, true, 2)) return false;
+    ++seed;
+    if (!accessFrame(id, true, false, seed) || !accessFrame(id, false, true, seed)) return false;
     const auto* start = reinterpret_cast<const uint8_t*>(frame);
     const bool intact = !memcmp(start - sizeof before, &before, sizeof before) &&
         !memcmp(start + sizeof(GuestFrame), &after, sizeof after);
-    return accessFrame(id, true, true, 2) && intact;
+    return accessFrame(id, true, true, seed) && intact;
 }
 
 // Follow the upstream surfaceport test: leave only the Mach send right
@@ -94,7 +101,7 @@ bool CpuSurface::handoff()
     memcpy(&offset, reply.data() + 0x40, sizeof offset);
     if (retrieved != id || offset != 64 || base != old - offset) return false;
     frame = reinterpret_cast<GuestFrame*>(base + offset);
-    return accessFrame(id, false, true, 2) && accessFrame(id, true, true, 2);
+    return accessFrame(id, false, true, seed) && accessFrame(id, true, true, seed);
 }
 
 bool CpuSurface::close()

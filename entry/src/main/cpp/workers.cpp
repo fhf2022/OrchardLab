@@ -27,11 +27,29 @@ constexpr int earlyCode = 42;
 constexpr uint64_t parentTag = 0x6f720000;
 constexpr uintptr_t tagAddress = output + sizeof(Reply);
 
+struct Operands { char left[5], right[5]; };
+struct Example { Operands args; int value; };
+// Frame zero uses the original launch stack (42 and 579). Later pairs
+// are posted by the parent, with a different phase for the second client.
+constexpr Example examples[] = {
+    {{"0", "0"}, 0}, {{"0", "1"}, 1}, {{"124", "208"}, 332},
+    {{"9999", "9999"}, 19998}, {{"42", "5"}, 47}, {{"6", "3"}, 9},
+    {{"2468", "1357"}, 3825}, {{"9998", "2"}, 10000}, {{"40", "2"}, 42},
+    {{"390", "189"}, 579}, {{"1234", "4444"}, 5678}, {{"7777", "1111"}, 8888},
+    {{"25", "975"}, 1000}, {{"9999", "1"}, 10000}, {{"24", "32"}, 56}
+};
+static_assert(std::size(examples) + 1 == streamRounds);
+const Example& nextExample(unsigned previousRound, unsigned client)
+{
+    return examples[(previousRound + 7 * client) % std::size(examples)];
+}
+
 struct Packet {
     Call call;
     Reply data;
     int value;
     int invalid;
+    Operands input{};
     uint64_t tag;
     pid_t sender;
     unsigned sequence;
@@ -153,7 +171,7 @@ struct GuestApi { uintptr_t slots[importCount]; };
 static_assert(sizeof(GuestTime) == 16 && sizeof(GuestTimebase) == 8 && sizeof(GuestApi) == 24);
 extern "C" int orchard_enter_main(int, const char* const*, const char* const*, const char* const*, const GuestApi*);
 
-int enterMain(const GuestLaunch& launch, unsigned index)
+int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input = nullptr)
 {
     const auto sp = launch.stacks[index];
     const auto* p = reinterpret_cast<const uintptr_t*>(sp);
@@ -167,7 +185,8 @@ int enterMain(const GuestLaunch& launch, unsigned index)
             case GuestImport::Frame: imports.slots[i] = reinterpret_cast<uintptr_t>(&clientFrame); break;
         }
     }
-    return orchard_enter_main(static_cast<int>(p[1]), argv, argv + 4, argv + 6, &imports);
+    const char* next[] = {argv[0], input ? input->left : nullptr, input ? input->right : nullptr, nullptr};
+    return orchard_enter_main(static_cast<int>(p[1]), input ? next : argv, argv + 4, argv + 6, &imports);
 }
 
 [[noreturn]] void runClient(int fd, unsigned index, Slot* slot, const GuestLaunch& launch)
@@ -181,17 +200,26 @@ int enterMain(const GuestLaunch& launch, unsigned index)
     memset(data, 0x41 + index, sizeof(Reply));
     guestInvalid = launch.interactive ? -1 : enterMain(launch, 2);
     if (guestInvalid != -1 || sequence) _exit(14);
-    guestValue = enterMain(launch, index);
-    if (guestValue < 0 || sequence != 2) _exit(15);
-    if (launch.interactive) {
+    Operands input{};
+    for (unsigned round = 0; round < launch.rounds; ++round) {
+        guestValue = -1;
+        guestValue = enterMain(launch, index, round ? &input : nullptr);
+        if (guestValue < 0 || sequence != 3 * round + 2) _exit(15);
+        if (!launch.interactive) break;
         Packet result{};
         result.sender = getpid();
-        result.sequence = sequence + 1;
+        result.sequence = ++sequence;
         result.value = guestValue;
         result.tag = *tag;
-        if (!publish(channel, *currentSlot, 2 * sequence + 1, result)) _exit(16);
-        close(fd);
-        _exit(0);
+        if (!publish(channel, *currentSlot, 2 * sequence - 1, result)) _exit(16);
+        if (round + 1 == launch.rounds) {
+            close(fd);
+            _exit(0);
+        }
+        if (receive(channel, *currentSlot, 2 * sequence, result) != Event::Ready ||
+            result.sequence != sequence || result.sender != getpid() || result.tag != *tag ||
+            result.input.left[4] || result.input.right[4]) _exit(17);
+        input = result.input;
     }
     const auto status = orchard_services(data, request);
     if (status) _exit(20 + status);
@@ -290,12 +318,12 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
     }
     // Both clients are alive before the parent answers the first request.
     bool sawDisconnect = false;
-    const unsigned calls = launch.interactive ? 2 : services;
+    const unsigned calls = launch.interactive ? launch.rounds * 3 : services;
     for (unsigned n = 1; n <= calls && !result.error; ++n) {
         for (unsigned i = 0; i < 2; ++i) {
             if (i == 0 && sawDisconnect) continue;
             Packet p{};
-            const auto& worker = workers[i];
+            auto& worker = workers[i];
             const auto event = receive(worker.channel, *worker.slot, 2 * n - 1, p);
             if (earlyExit && !i && n == 3 && event == Event::Closed) {
                 sawDisconnect = ports.retire(i);
@@ -303,16 +331,38 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
                 continue;
             }
             if (event != Event::Ready || p.sender != worker.pid || p.sequence != n ||
-                p.tag != parentTag + i + 1 || *tag != parentTag || p.data.guard[0] != 0x41 + i) {
+                p.tag != parentTag + i + 1 || *tag != parentTag) {
                 result.error = EPROTO;
                 break;
             }
+            const unsigned phase = launch.interactive ? (n - 1) % 3 + 1 : n;
+            if (launch.interactive && phase == 3) {
+                const unsigned round = n / 3 - 1;
+                result.values[i] = p.value;
+                if (launch.rounds > 1) {
+                    const int expected = round ? nextExample(round - 1, i).value : (i == 0 ? 42 : 579);
+                    if (p.value != expected || worker.surface.seed != round + 1) { result.error = EIO; break; }
+                }
+                if (n == calls) continue;
+                // The child waits at this boundary. Release/acquire publishes
+                // the frame before the parent checks it and posts new input.
+                if (!worker.surface.complete() || worker.slot->frame != worker.surface.frame ||
+                    !validFrame(*worker.slot, p.value) || !worker.surface.beginWrite()) {
+                    result.error = EIO;
+                    break;
+                }
+                ++result.frames;
+                p.input = nextExample(round, i).args;
+                if (!publish(worker.channel, *worker.slot, 2 * n, p)) { result.error = EPIPE; break; }
+                continue;
+            }
             if (n == 3) result.values[i] = p.value;
-            if (p.value != result.values[i] || p.invalid != -1) { result.error = EPROTO; break; }
+            if (p.data.guard[0] != 0x41 + i || p.invalid != -1 ||
+                p.value != (launch.interactive ? -1 : result.values[i])) { result.error = EPROTO; break; }
             if (i == 1 && n == 1) result.rejectedInput = true;
-            if (n <= 2) {
-                if (p.call.x16 != (n == 1 ? bsdClock : machScale) || p.call.x1 ||
-                    p.call.x0 != (n == 1 ? output : output + offsetof(Reply, ratio))) {
+            if (phase <= 2) {
+                if (p.call.x16 != (phase == 1 ? bsdClock : machScale) || p.call.x1 ||
+                    p.call.x0 != (phase == 1 ? output : output + offsetof(Reply, ratio))) {
                     result.error = EPROTO;
                     break;
                 }
@@ -327,18 +377,6 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
             ++result.replies;
         }
     }
-    if (launch.interactive && !result.error) {
-        for (unsigned i = 0; i < 2; ++i) {
-            Packet p{};
-            const auto& w = workers[i];
-            if (receive(w.channel, *w.slot, 2 * calls + 1, p) != Event::Ready || p.sender != w.pid ||
-                p.sequence != calls + 1 || p.tag != parentTag + i + 1) {
-                result.error = EPROTO;
-                break;
-            }
-            result.values[i] = p.value;
-        }
-    }
     bool ok = result.started == 2;
     for (unsigned i = 0; i < result.started; ++i) {
         if (!finish(workers[i], earlyExit && !i ? earlyCode : 0)) ok = false;
@@ -346,7 +384,8 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
     result.reaped = ok;
     result.seeds = result.surfaces;
     for (auto& w : workers) {
-        if (!w.surface.complete() || w.slot->frame != w.surface.frame) result.seeds = false;
+        if (!w.surface.complete() || w.surface.seed != launch.rounds + 1 ||
+            w.slot->frame != w.surface.frame) result.seeds = false;
     }
     if (!result.seeds && !result.error) result.error = EIO;
     if (ok && !result.error) {
@@ -361,7 +400,7 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
             if (validFrame(*workers[i].slot, result.values[i])) ++result.frames;
             else result.error = EIO;
         }
-        if (launch.interactive && result.frames == 2) {
+        if (launch.interactive && launch.rounds == 1 && result.frames == 2) {
             const auto& first = *workers[0].slot->frame;
             if (memcmp(&first, workers[1].slot->frame, sizeof first) != 0) result.error = EIO;
             else if (frame) memcpy(frame, &first, sizeof first);

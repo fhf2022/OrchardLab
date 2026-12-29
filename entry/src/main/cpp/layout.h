@@ -77,11 +77,13 @@ struct WorkerResult {
 };
 enum class GuestImport { Clock, Scale, Frame };
 inline constexpr unsigned importCount = 3;
+inline constexpr unsigned streamRounds = 16;
 struct GuestLaunch {
     uintptr_t stacks[3]{};
     size_t codeBytes = 0;
     GuestImport imports[importCount]{};
     bool interactive = false;
+    unsigned rounds = 1;
 };
 bool bindImports(std::span<const uint8_t> file, uint64_t codeEnd, GuestImport (&imports)[importCount]);
 bool testImportErrors(std::span<const uint8_t> file, uint64_t codeEnd);
@@ -98,6 +100,7 @@ struct CompactResult {
     GuestImport imports[importCount]{};
     WorkerResult workers;
     bool disconnect = false;
+    bool stream = false;
     int error = 0;
 };
 CompactResult inspectCompact();

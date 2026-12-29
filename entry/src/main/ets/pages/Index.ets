@@ -17,6 +17,7 @@ const labels: Map<string, string> = new Map<string, string>([
   ['surfaces', 'iDroid 图形缓冲区与行宽'], ['seeds', '读写锁与画面版本号'],
   ['retired', '释放图形缓冲区并拒绝旧编号'],
   ['handoff', '经 Mach 发送权重新取得图像'],
+  ['stream', '双进程连续计算与图像复用'],
   ['binding', 'Mach-O 导入槽位顺序'], ['bindguard', '异常符号表与入口拒绝'],
   ['client', '直接调用样本的指令比对'], ['gateway', 'ARM64 寄存器与条件标志'],
   ['reply', '直接分发结果读回'], ['guard', '越界及未支持的服务拒绝'],
@@ -254,7 +255,7 @@ struct Index {
           Row() {
             Text('果园实验室').fontColor('#133D33').fontSize(26).fontWeight(FontWeight.Bold)
             Blank()
-            Text('P6.3').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+            Text('P7').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
           }.width('100%')
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}  ·  原生 HAP`)
             .fontSize(14).fontColor('#536963')
