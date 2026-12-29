@@ -13,6 +13,8 @@ const labels: Map<string, string> = new Map<string, string>([
   ['machframe', 'Mach 调用分发'], ['errorframe', '错误码和进位标志'],
   ['capacity', '按 1 GiB 分块预留及最大连续区间'], ['exclude', '分配器排除已占用的地址'],
   ['allocate', '普通区与堆区分配和读写'], ['release', '回收并复核地址分配表'],
+  ['compact', '收窄上限后连续预留'], ['replay', '连续区内重新装载与分发'],
+  ['large', '大块虚拟地址分配'], ['reclaim', '连续区释放并重新申请'],
   ['socket', '通信通道'], ['child', '原生子进程'], ['page', '内存页大小'],
   ['abi', '结构体转换'], ['atomics', '原子指令'], ['address', '连续地址预留 · 4 至 96 GiB'],
   ['self', '本进程内存读取'], ['fork', '进程间共享页'], ['pac', '指针认证查询'],
@@ -70,8 +72,10 @@ struct Index {
       this.status = issues > 0 ? `${verified} 项通过，${issues} 项受阻` : `${verified} 项检测通过`;
       const blocked = items.some((r: Result) => r.key === 'child' && r.detail === 'NCP=16010004');
       const conflict = items.some((r: Result) => r.key === 'address' && r.detail === 'errno=17');
+      const compact = items.some((r: Result) => r.key === 'replay' && r.state === 'ok');
       this.note = (blocked ? '系统未开放原生子进程。' : '') +
-        (conflict ? '连续虚拟地址与现有映射冲突，和存储容量无关。' : '') +
+        (conflict ? '原定 92 GiB 地址范围有冲突。' : '') +
+        (compact ? '采用 68 GiB 连续区间后，样本装载和调用分发通过。' : '') +
         '本次未启动 iOS。';
     } catch (_) {
       this.status = '检测未完成，请重试';

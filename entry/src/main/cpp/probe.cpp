@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <array>
 #include <cstring>
+#include <mutex>
 #include <string>
 
 namespace {
@@ -51,6 +52,9 @@ bool darwinUsage()
 void addressSpace(const Report& r)
 {
     using namespace idroid::vm;
+    // Serialize all tests using the upstream process-wide bitmap and address ceiling.
+    static std::mutex mutex;
+    std::lock_guard lock(mutex);
     const int error = orchard::testReservation({kGuestLo, kGuestHiDefault - kGuestLo, "address", "4–96 GiB"});
     r.check("address", !error, error, "4–96 GiB");
     const auto layout = orchard::inspectLayout();
@@ -83,6 +87,13 @@ void addressSpace(const Report& r)
     r.check("exclude", sparse.excluded, sparse.error, "vm::claim_if_free");
     r.check("allocate", sparse.allocated, sparse.error, "2 MiB + 64 KiB");
     r.check("release", sparse.released, sparse.error, "vm::is_free");
+    const auto compact = orchard::inspectCompact();
+    r.check("compact", compact.reserved, compact.error, "4–72 GiB");
+    if (compact.reserved) {
+        r.check("replay", compact.layout, compact.error, "Mach-O + BSD + Mach");
+        r.check("large", compact.large, 0, "32 GiB");
+        r.check("reclaim", compact.released, compact.error, "68 GiB");
+    }
 }
 
 void sharedPage(const Report& r, size_t page)

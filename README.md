@@ -10,7 +10,7 @@ Windows 上安装 DevEco Studio 和 Git 后，在项目根目录用 PowerShell 7
 
 ## P1 · 原生手机测试
 
-目前可以在鸿蒙手机上运行原生检查。所测手机报告不支持 Native 子进程，且整段客体地址空间预留失败。[真机记录](docs/phone.md) 列出了各项结果。尚未启动 iOS。
+目前可以在鸿蒙手机上运行原生检查。所测手机报告不支持 Native 子进程。上游预设的 92 GiB 连续区间与宿主有冲突，收窄至 68 GiB 后，连续预留和样本装载通过。[真机记录](docs/phone.md) 列出了各项结果。尚未启动 iOS。
 
 1. 运行 `./scripts/prepare.ps1` 生成本地工程配置。使用已有的 DevEco Studio 或 DevEco CLI 为本工程配置手机调试签名。
 2. 运行 `./scripts/build.ps1`，自动检查包类型、ARM64 库、子进程导出入口和依赖。没有签名配置时可生成未签名包进行离线检查。
@@ -21,5 +21,7 @@ Windows 上安装 DevEco Studio 和 Git 后，在项目根目录用 PowerShell 7
 使用 DevEco 自带的 Clang 和 ld64.lld 将 [自编样本](tests/fixture.c) 编译成小型 iOS ARM64 Mach-O。它作为只读数据随 HAP 打包。检查包括同时预留五个地址区间、装载段数据、冲突保护、零填充和直接调用 iDroid 的 BSD、Mach 时间服务。P2.1 还用显式构造的 ARM64 寄存器帧测试了上游分发器及错误进位。测试不会执行 Mach-O 文件或安装系统调用过滤器。
 
 `./scripts/test-phone.ps1 -LayoutOnly -Runs 5` 连续冷启动五次，每次都要求分段实验的全部检查通过。这个模式仅允许已知的子进程错误 16010004 和整段地址冲突 EEXIST，仍把两项失败写入报告。省略 `-LayoutOnly` 会严格检查原生子进程、整段预留、跨进程共享页和报告回传。通过任一组检查都不等于 iOS 启动成功。使用保留的调试包时加 `-HapPath ./out/OrchardLab-debug.hap`。
+
+P2.2 使用 1 GiB 分块评估可用虚拟地址，用上游分配器实测普通区和堆区。P2.3 将连续地址范围改成 [4, 72) GiB，验证共享页保留、样本装载、寄存器分发、32 GiB 虚拟分配及回收。保留原范围作为对照，默认的严格检测仍会报告冲突。
 
 研究代码采用 GPL-3.0-or-later。项目不附带 Apple 软件。

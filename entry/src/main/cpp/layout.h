@@ -38,4 +38,13 @@ struct SparseResult {
     int error = 0;
 };
 SparseResult inspectSparse();
+
+struct CompactResult {
+    bool reserved = false;
+    bool layout = false;
+    bool large = false;
+    bool released = false;
+    int error = 0;
+};
+CompactResult inspectCompact();
 }

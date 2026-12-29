@@ -11,7 +11,7 @@ if (-not (Test-Path "$dir\.git")) {
     Invoke-Checked git @('-C',$dir,'checkout','--detach','-q',$revision)
 }
 if ((git -C $dir rev-parse HEAD) -ne $revision) { throw 'Unexpected vendor revision. Preserve local work before updating.' }
-foreach ($name in @('0001-ohos-library.patch','0002-explicit-trap-context.patch')) {
+foreach ($name in @('0001-ohos-library.patch','0002-explicit-trap-context.patch','0003-vm-ceiling.patch')) {
     $patch = "$ProjectRoot\patches\$name"
     git -C $dir apply --reverse --check $patch 2>$null
     if ($LASTEXITCODE -ne 0) {

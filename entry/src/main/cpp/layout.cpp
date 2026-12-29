@@ -11,7 +11,6 @@
 #include <array>
 #include <cerrno>
 #include <cstring>
-#include <mutex>
 #include <span>
 
 extern "C" const uint8_t orchard_sample[], orchard_end[];
@@ -259,8 +258,6 @@ int testReservation(const Region& region)
 SparseResult inspectSparse()
 {
     // The upstream bitmap is process-wide. This diagnostic requires a pristine one.
-    static std::mutex mutex;
-    std::lock_guard guard(mutex);
     SparseResult result;
     if (guest_hi() != kGuestHiDefault || !claim_if_free(kGuestLo, extent)) {
         result.error = EBUSY;
@@ -274,7 +271,8 @@ SparseResult inspectSparse()
     return result;
 }
 
-LayoutResult inspectLayout()
+// Called only while our complete set of sample and stack addresses is reserved.
+static LayoutResult loadSample()
 {
     LayoutResult result;
     const Bytes data(orchard_sample, reinterpret_cast<uintptr_t>(orchard_end) -
@@ -284,11 +282,6 @@ LayoutResult inspectLayout()
     result.segments = image.count;
     result.rejectedInvalid = !decode(data.first(31), invalid) && !decode(data.first(data.size() - 1), invalid);
 
-    Reservation memory[std::size(plan)];
-    for (size_t i = 0; i < std::size(plan); ++i) {
-        result.error = memory[i].acquire(plan[i]);
-        if (result.error) return result;
-    }
     result.rejectedOverlap = testReservation(plan[0]) == EEXIST;
     if (!result.rejectedOverlap) return result;
     bool checkedZeroFill = false;
@@ -306,6 +299,51 @@ LayoutResult inspectLayout()
     }
     result.loaded = checkedZeroFill;
     if (result.loaded) timeServices(result);
+    return result;
+}
+
+LayoutResult inspectLayout()
+{
+    Reservation memory[std::size(plan)];
+    for (size_t i = 0; i < std::size(plan); ++i) {
+        const int error = memory[i].acquire(plan[i]);
+        if (error) return {.error = error};
+    }
+    return loadSample();
+}
+
+CompactResult inspectCompact()
+{
+    // The 72 GiB ceiling is 4 GiB-aligned and keeps the nesting area below 64 GiB.
+    constexpr uint64_t hi = 72 * block;
+    constexpr uint64_t size = hi - kGuestLo;
+    constexpr uint64_t largeSize = 32 * block;
+    CompactResult result;
+    if (guest_hi() != kGuestHiDefault || !is_free(kGuestLo, extent)) return {.error = EBUSY};
+    if (!try_reserve_range(hi)) return {.error = errno};
+    result.reserved = guest_hi() == hi && !in_guest(hi) && in_guest(hi - 1) &&
+        !is_free(kCommpage, kPage) && !range_in_guest(hi - kPage, 2 * kPage);
+    for (const auto& r : plan) {
+        if (!range_in_guest(r.base, r.size)) result.reserved = false;
+        else if (r.base != kHeapRangeLo && r.base != kCommpageRo &&
+                 !claim_if_free(r.base, r.size)) result.reserved = false;
+    }
+    if (result.reserved) {
+        const auto data = loadSample();
+        result.error = data.error;
+        result.layout = data.loaded && data.rejectedOverlap && data.bsdFrame && data.indirectFrame &&
+            data.machFrame && data.errorFrame;
+        // A large virtual allocation only. No physical pages from this request are touched.
+        const auto large = allocate(largeSize, kHeapRangeHi, block);
+        result.large = large >= kHeapRangeHi && large <= kNestingStart - largeSize && large % block == 0;
+    }
+    // Undo only our verified reservation. Do not call the process-wide vm::reset().
+    const int unmap = munmap(reinterpret_cast<void*>(kGuestLo), size);
+    if (unmap) result.error = errno;
+    mark(kGuestLo, size, false);
+    g_guest_hi = kGuestHiDefault;
+    result.released = !unmap && is_free(kGuestLo, extent) &&
+        testReservation({kGuestLo, size, nullptr, nullptr}) == 0;
     return result;
 }
 } // namespace orchard

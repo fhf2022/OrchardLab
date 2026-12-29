@@ -1,0 +1,70 @@
+diff --git a/kernel/vm.cpp b/kernel/vm.cpp
+index 0e0ccb6..985ac56 100644
+--- a/kernel/vm.cpp
++++ b/kernel/vm.cpp
+@@ -214,25 +214,38 @@ void clear_outside_nesting(uint64_t lo, uint64_t hi) {
+ 
+ }  // namespace
+ 
++bool try_reserve_range(uint64_t hi) {
++  // The commpage nesting must fit. The guest PC check uses the high 32 bits.
++  if (hi < kNestingEnd || hi > kGuestHiMax || (hi & 0xffffffffu)) {
++    errno = EINVAL;
++    return false;
++  }
++  void* base = reinterpret_cast<void*>(kGuestLo);
++  void* r = mmap(base, hi - kGuestLo, PROT_NONE,
++                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
++  if (r == MAP_FAILED) return false;
++  if (r != base) {
++    munmap(r, hi - kGuestLo);
++    errno = EADDRNOTAVAIL;
++    return false;
++  }
++  g_guest_hi = hi;
++  // Keep the commpage nesting area out of the allocator.
++  set_range((kNestingStart - kGuestLo) / kPage, (kNestingEnd - kNestingStart) / kPage, true);
++  memobj::bump_maps_gen();
++  return true;
++}
++
+ void reserve_all() {
+-  void* r = MAP_FAILED;
+   if (identity::mac()) {
+     for (uint64_t hi : {kGuestHiMac, kGuestHiMacFallback, kGuestHiMacLegacy}) {
+-      g_guest_hi = hi;
+-      r = mmap(reinterpret_cast<void*>(kGuestLo), g_guest_hi - kGuestLo, PROT_NONE,
+-               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+-      if (r == reinterpret_cast<void*>(kGuestLo)) break;
++      if (try_reserve_range(hi)) return;
+     }
+-  } else {
+-    r = mmap(reinterpret_cast<void*>(kGuestLo), g_guest_hi - kGuestLo, PROT_NONE,
+-             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
++  } else if (try_reserve_range(g_guest_hi)) {
++    return;
+   }
+-  if (r != reinterpret_cast<void*>(kGuestLo))
+-    fatal("cannot reserve the guest range %#llx..%#llx: %s", (unsigned long long)kGuestLo,
+-          (unsigned long long)g_guest_hi, strerror(errno));
+-  // Keep the commpage nesting area out of the allocator.
+-  set_range((kNestingStart - kGuestLo) / kPage, (kNestingEnd - kNestingStart) / kPage, true);
+-  memobj::bump_maps_gen();
++  fatal("cannot reserve the guest range %#llx..%#llx: %s", (unsigned long long)kGuestLo,
++        (unsigned long long)(identity::mac() ? kGuestHiMacLegacy : g_guest_hi), strerror(errno));
+ }
+ 
+ void reset() {
+diff --git a/kernel/vm.h b/kernel/vm.h
+index 30a6060..fe8872b 100644
+--- a/kernel/vm.h
++++ b/kernel/vm.h
+@@ -65,6 +65,8 @@ inline bool mprotect_range(uint64_t addr, uint64_t size, uint64_t* len_out) {
+ 
+ // Reserves the whole range PROT_NONE. Called once, before anything else maps.
+ void reserve_all();
++// As above, with an explicit ceiling. Leaves guest_hi() unchanged on failure.
++bool try_reserve_range(uint64_t hi);
+ 
+ // Drops every guest mapping and starts over (exec).
+ void reset();
