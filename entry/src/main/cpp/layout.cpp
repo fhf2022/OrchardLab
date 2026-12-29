@@ -8,12 +8,17 @@
 #include "vm.h"
 #include <sys/mman.h>
 #include <sys/time.h>
+#include <sys/uio.h>
+#include <unistd.h>
 #include <array>
 #include <cerrno>
 #include <cstring>
 #include <span>
 
 extern "C" const uint8_t orchard_sample[], orchard_end[];
+extern "C" const uint8_t __start_orchard_entry[], __stop_orchard_entry[];
+extern "C" unsigned long orchard_main(const volatile unsigned long*, const volatile unsigned*,
+                                       unsigned long, unsigned long);
 
 namespace orchard {
 namespace {
@@ -126,7 +131,22 @@ struct Image {
     std::array<Segment, 8> segments{};
     unsigned count = 0;
     uint64_t entry = 0;
+    uint64_t codeOffset = 0, codeBytes = 0;
 };
+
+// Compare the complete Mach-O __text section with the separately linked ELF section.
+// Only the named ELF function in the installed HAP can ever be called.
+bool matchesNative(Bytes code)
+{
+    const auto start = reinterpret_cast<uintptr_t>(__start_orchard_entry);
+    const auto limit = reinterpret_cast<uintptr_t>(__stop_orchard_entry);
+    std::array<uint8_t, 512> bytes{};
+    if (limit <= start || limit - start != code.size() || code.size() > bytes.size() ||
+        start != reinterpret_cast<uintptr_t>(&orchard_main)) return false;
+    iovec local{bytes.data(), code.size()}, remote{reinterpret_cast<void*>(start), code.size()};
+    return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(code.size()) &&
+        memcmp(bytes.data(), code.data(), code.size()) == 0;
+}
 
 // Exercise the same x16 decoder that handles guest traps. An ordinary N-API worker
 // has no iDroid signal stack, so supply an explicit frame with no ThreadHost.
@@ -160,6 +180,13 @@ void testFrames(LayoutResult& result, uint64_t page)
         ratio[0] == commpage::kTimebaseNumer && ratio[1] == commpage::kTimebaseDenom;
     run(gen::B_gettimeofday, kGuestLo - 1, 0, false);
     result.errorFrame = x[0] == darwin::EFAULT_ && (cpu.pstate & carry) != 0;
+    if (result.matchedBytes && result.bsdFrame && result.machFrame && result.errorFrame) {
+        const auto* stamp = reinterpret_cast<const unsigned long*>(page + 64);
+        const auto* scale = reinterpret_cast<const unsigned*>(page + 128);
+        const auto expected = (uint64_t{commpage::kTimebaseNumer} << 32) | commpage::kTimebaseDenom;
+        result.nativeResult = orchard_main(stamp, scale, (cpu.pstate & carry) != 0, x[0]) == expected &&
+            orchard_main(stamp, scale, 0, x[0]) == 2;
+    }
 }
 
 // Exercise the unmodified iDroid handlers on one private page of the test stack.
@@ -229,6 +256,17 @@ bool decode(Bytes data, Image& image)
                 seg.addr + seg.length > kGuestLo + plan[0].size ||
                 seg.bytes > seg.length || seg.offset > data.size() || seg.bytes > data.size() - seg.offset)
                 return false;
+            const auto count = field<uint32_t>(cmd + 64);
+            if (count > (length - 72) / 80) return false;
+            for (uint32_t j = 0; j < count; ++j) {
+                const auto* section = cmd + 72 + j * 80;
+                if (memcmp(section, "__text", 7) || memcmp(section + 16, "__TEXT", 7)) continue;
+                if (image.codeBytes || seg.addr != kGuestLo || seg.offset != 0) return false;
+                image.codeOffset = field<uint32_t>(section + 48);
+                image.codeBytes = field<uint64_t>(section + 40);
+                if (image.codeOffset > seg.bytes || image.codeBytes > seg.bytes - image.codeOffset ||
+                    field<uint64_t>(section + 32) != seg.addr + image.codeOffset) return false;
+            }
             end = seg.addr + seg.length;
             image.segments[image.count++] = seg;
         } else if (kind == 0x32) { // LC_BUILD_VERSION
@@ -243,7 +281,8 @@ bool decode(Bytes data, Image& image)
     const auto& text = image.segments.front();
     return ios && cursor == h.sizeofcmds && image.count > 0 && text.addr == kGuestLo &&
            text.offset == 0 && image.entry >= m::kHeaderSize + h.sizeofcmds &&
-           image.entry % 4 == 0 && image.entry < text.bytes && text.bytes - image.entry >= 4;
+           image.entry % 4 == 0 && image.entry == image.codeOffset &&
+           image.codeBytes >= 4 && image.codeBytes % 4 == 0;
 }
 }
 
@@ -280,6 +319,7 @@ static LayoutResult loadSample()
     Image image, invalid;
     if (!decode(data, image)) { result.error = ENOEXEC; return result; }
     result.segments = image.count;
+    if (matchesNative(data.subspan(image.codeOffset, image.codeBytes))) result.matchedBytes = image.codeBytes;
     result.rejectedInvalid = !decode(data.first(31), invalid) && !decode(data.first(data.size() - 1), invalid);
 
     result.rejectedOverlap = testReservation(plan[0]) == EEXIST;

@@ -25,6 +25,8 @@ struct LayoutResult {
     bool indirectFrame = false;
     bool machFrame = false;
     bool errorFrame = false;
+    size_t matchedBytes = 0;
+    bool nativeResult = false;
     int error = 0;
 };
 LayoutResult inspectLayout();

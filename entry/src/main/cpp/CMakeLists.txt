@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.22)
-project(orchard LANGUAGES CXX ASM)
+project(orchard LANGUAGES C CXX ASM)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 get_filename_component(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
@@ -14,12 +14,15 @@ get_filename_component(LLVM_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)
 find_program(FIXTURE_CC clang HINTS "${LLVM_BIN}" NO_DEFAULT_PATH REQUIRED)
 find_program(FIXTURE_LD ld64.lld HINTS "${LLVM_BIN}" NO_DEFAULT_PATH REQUIRED)
 set(SAMPLE "${CMAKE_CURRENT_BINARY_DIR}/orchard.macho")
+set(FIXTURE "${ROOT}/tests/fixture.c")
+set(FIXTURE_FLAGS -ffreestanding -Oz -fomit-frame-pointer -fno-stack-protector -fno-unwind-tables)
+set_source_files_properties("${FIXTURE}" TARGET_DIRECTORY ikernel PROPERTIES COMPILE_OPTIONS "${FIXTURE_FLAGS}")
+target_sources(ikernel PRIVATE "${FIXTURE}")
 add_custom_command(OUTPUT "${SAMPLE}"
-  COMMAND "${FIXTURE_CC}" -target arm64-apple-ios16.0 -ffreestanding -Oz -c
-          "${ROOT}/tests/fixture.c" -o fixture.o
+  COMMAND "${FIXTURE_CC}" -target arm64-apple-ios16.0 ${FIXTURE_FLAGS} -c "${FIXTURE}" -o fixture.o
   COMMAND "${FIXTURE_LD}" -arch arm64 -platform_version ios 16.0 16.0
           -e _orchard_main -o "${SAMPLE}" fixture.o
-  DEPENDS "${ROOT}/tests/fixture.c" BYPRODUCTS fixture.o VERBATIM)
+  DEPENDS "${FIXTURE}" BYPRODUCTS fixture.o VERBATIM)
 configure_file(fixture.S.in fixture.S @ONLY)
 add_custom_target(fixture_data DEPENDS "${SAMPLE}")
 add_dependencies(ikernel fixture_data)

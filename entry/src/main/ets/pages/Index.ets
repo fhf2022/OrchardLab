@@ -7,6 +7,7 @@ const labels: Map<string, string> = new Map<string, string>([
   ['image', '主程序地址预留'], ['stack', '主线程栈地址预留'], ['cache', '共享缓存区抽样'],
   ['comm', '系统共享页地址预留'], ['heap', '堆地址预留'],
   ['macho', 'Mach-O 样本解析'], ['invalid', '截断样本拒绝'],
+  ['samecode', '同源函数的 ARM64 指令逐字节比对'], ['native', '签名原生函数读取分发结果'],
   ['mapped', '同时预留与数据读回'], ['overlap', '地址冲突保护'],
   ['bsd', 'BSD 时间服务'], ['mach', 'Mach 时基服务'], ['bounds', '越界请求拒绝'],
   ['direct', 'BSD 直接分发'], ['indirect', 'BSD 间接分发'],

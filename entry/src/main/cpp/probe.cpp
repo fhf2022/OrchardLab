@@ -62,6 +62,7 @@ void addressSpace(const Report& r)
         std::to_string(layout.segments) + " segments · arm64");
     if (layout.segments) {
         r.check("invalid", layout.rejectedInvalid, 0, "2 / 2");
+        r.check("samecode", layout.matchedBytes > 0, 0, std::to_string(layout.matchedBytes) + " B · ARM64");
         r.check("mapped", layout.loaded, layout.error, "5 regions · readback + BSS");
         if (layout.rejectedOverlap || !layout.error) r.check("overlap", layout.rejectedOverlap, 0, "EEXIST");
         if (layout.loaded) {
@@ -73,6 +74,7 @@ void addressSpace(const Report& r)
                 r.check("indirect", layout.indirectFrame, 0, "x16 = 0 · x0 = 116");
                 r.check("machframe", layout.machFrame, 0, "x16 = -89");
                 r.check("errorframe", layout.errorFrame, 0, "x0 = EFAULT · PSTATE.C = 1");
+                if (layout.matchedBytes) r.check("native", layout.nativeResult, 0, "orchard_main");
             }
         }
     }
