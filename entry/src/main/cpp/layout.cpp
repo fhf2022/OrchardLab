@@ -17,6 +17,7 @@
 #include <span>
 
 extern "C" const uint8_t orchard_sample[], orchard_end[];
+extern "C" const uint8_t guest_image[], guest_image_end[], orchard_guest_end[];
 extern "C" const uint8_t __start_orchard_entry[], __stop_orchard_entry[];
 extern "C" unsigned long orchard_main(const volatile unsigned long*, const volatile unsigned*,
                                        unsigned long, unsigned long);
@@ -325,8 +326,8 @@ bool decode(Bytes data, Image& image)
     return ios && cursor == h.sizeofcmds && image.count > 0 && text.addr == kGuestLo &&
            text.offset == 0 && image.entry >= m::kHeaderSize + h.sizeofcmds &&
            image.entry % 4 == 0 && image.entry == image.codeOffset &&
-           image.codeBytes >= 4 && image.serviceBytes >= 4 &&
-           image.serviceOffset >= image.codeOffset + image.codeBytes;
+           image.codeBytes >= 4 && (!image.serviceBytes ||
+           image.serviceOffset >= image.codeOffset + image.codeBytes);
 }
 }
 
@@ -354,6 +355,53 @@ SparseResult inspectSparse()
     return result;
 }
 
+// Both images live only in our reserved data pages. Discard old contents
+// before reusing a partially filled page in the second image.
+static int loadData(Bytes data, const Image& image, bool& checkedZeroFill)
+{
+    for (unsigned i = 0; i < image.count; ++i) {
+        const auto& seg = image.segments[i];
+        auto* target = reinterpret_cast<uint8_t*>(seg.addr);
+        if (mprotect(target, seg.length, PROT_READ | PROT_WRITE) != 0) return errno;
+        memcpy(target, data.data() + seg.offset, seg.bytes);
+        if (seg.length > seg.bytes) memset(target + seg.bytes, 0, seg.length - seg.bytes);
+        if (mprotect(target, seg.length, PROT_READ) != 0) return errno;
+        if (memcmp(target, data.data() + seg.offset, seg.bytes) != 0) return EIO;
+        if (seg.bytes < seg.length) {
+            for (size_t j = seg.bytes; j < seg.length; ++j) if (target[j] != 0) return EIO;
+            checkedZeroFill = true;
+        }
+    }
+    return 0;
+}
+
+static int prepareGuest(GuestLaunch& launch)
+{
+    const Bytes data(guest_image, reinterpret_cast<uintptr_t>(guest_image_end) -
+                                  reinterpret_cast<uintptr_t>(guest_image));
+    Image image;
+    if (!decode(data, image) || image.serviceBytes || image.count != 2) return ENOEXEC;
+    bool zeroFill = false;
+    if (int error = loadData(data, image, zeroFill)) return error;
+    // LC_MAIN identifies the exact function compiled only for iOS. Always
+    // call the named HAP symbol, never an address read from a Mach-O header.
+    const auto entry = reinterpret_cast<uintptr_t>(&orchard_guest_main);
+    const Bytes code(reinterpret_cast<const uint8_t*>(kGuestLo + image.entry), image.codeBytes);
+    if (!matchesNative(code, reinterpret_cast<const uint8_t*>(entry), orchard_guest_end, entry)) return ENOEXEC;
+    constexpr const char* inputs[][2] = {{"17", "25"}, {"123", "456"}, {"19x", "8"}};
+    for (size_t i = 0; i < std::size(inputs); ++i) {
+        const char* args[] = {"/orchard/sum", inputs[i][0], inputs[i][1]};
+        const char* env[] = {"LANG=C"};
+        const auto top = stackTop - i * 1024;
+        const auto sp = idroid::loader::layout_stack_args(top - 1024, top, kGuestLo,
+            "executable_path=/orchard/sum", 3, args, 1, env, 0, nullptr);
+        if (!sp || sp % 16 || sp < top - 1024 || sp > top - 10 * sizeof(uintptr_t)) return EFAULT;
+        launch.stacks[i] = sp;
+    }
+    launch.codeBytes = image.codeBytes;
+    return 0;
+}
+
 // Called only while our complete set of sample and stack addresses is reserved.
 static LayoutResult loadSample()
 {
@@ -361,7 +409,7 @@ static LayoutResult loadSample()
     const Bytes data(orchard_sample, reinterpret_cast<uintptr_t>(orchard_end) -
                                      reinterpret_cast<uintptr_t>(orchard_sample));
     Image image, invalid;
-    if (!decode(data, image)) { result.error = ENOEXEC; return result; }
+    if (!decode(data, image) || !image.serviceBytes) { result.error = ENOEXEC; return result; }
     result.segments = image.count;
     if (matchesNative(data.subspan(image.codeOffset, image.codeBytes), __start_orchard_entry,
                       __stop_orchard_entry, reinterpret_cast<uintptr_t>(&orchard_main)))
@@ -371,19 +419,8 @@ static LayoutResult loadSample()
     result.rejectedOverlap = testReservation(plan[0]) == EEXIST;
     if (!result.rejectedOverlap) return result;
     bool checkedZeroFill = false;
-    for (unsigned i = 0; i < image.count; ++i) {
-        const auto& seg = image.segments[i];
-        auto* target = reinterpret_cast<uint8_t*>(seg.addr);
-        if (mprotect(target, seg.length, PROT_READ | PROT_WRITE) != 0) { result.error = errno; return result; }
-        memcpy(target, data.data() + seg.offset, seg.bytes);
-        if (mprotect(target, seg.length, PROT_READ) != 0) { result.error = errno; return result; }
-        if (memcmp(target, data.data() + seg.offset, seg.bytes) != 0) return result;
-        if (seg.bytes < seg.length) {
-            for (size_t j = seg.bytes; j < seg.length; ++j) if (target[j] != 0) return result;
-            checkedZeroFill = true;
-        }
-    }
-    result.loaded = checkedZeroFill;
+    result.error = loadData(data, image, checkedZeroFill);
+    result.loaded = !result.error && checkedZeroFill;
     if (result.loaded) timeServices(result, data.subspan(image.serviceOffset, image.serviceBytes));
     return result;
 }
@@ -420,10 +457,13 @@ CompactResult inspectCompact()
         result.layout = data.loaded && data.rejectedOverlap && data.bsdFrame && data.indirectFrame &&
             data.machFrame && data.errorFrame && data.stackArgs && data.stackLimits && data.nativeResult &&
             data.serviceData && data.serviceGuard;
-        if (result.layout) {
-            result.workers = testWorkers(false);
+        GuestLaunch launch;
+        if (result.layout) result.error = prepareGuest(launch);
+        result.guestBytes = launch.codeBytes;
+        if (result.guestBytes) {
+            result.workers = testWorkers(false, launch);
             if (result.workers.isolated && result.workers.released) {
-                const auto recovery = testWorkers(true);
+                const auto recovery = testWorkers(true, launch);
                 result.disconnect = recovery.reaped && recovery.isolated && recovery.replies == 7 &&
                     recovery.messages == 7 && recovery.retries == 7 && recovery.recycled &&
                     recovery.released && recovery.rightsReleased;

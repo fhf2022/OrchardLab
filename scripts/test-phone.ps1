@@ -18,7 +18,10 @@ if ((Test-Path $unsigned) -and (Get-Item $unsigned).LastWriteTimeUtc -gt (Get-It
 function Get-OrchardLines {
     $logs = Invoke-Phone @('shell','hilog -x -T OrchardLab')
     foreach ($line in $logs) {
-        if ($line -match 'OrchardLab:\s*((?:ok|fail|info)\|[a-z]+\|[^\r\n]+)') { $Matches[1].Trim() }
+        # HiTrace sometimes prefixes a log entry with [chain span parent].
+        if ($line -match 'cn\.fhf\.orchardlab/OrchardLab:\s*(?:\[[0-9a-f ]+\]\s*)?((?:ok|fail|info)\|[a-z]+\|[^\r\n]+)') {
+            $Matches[1].Trim()
+        }
     }
 }
 
@@ -38,9 +41,9 @@ function Invoke-OrchardCheck {
         for ($i = 0; $i -lt $lines.Count; ++$i) {
             if ($lines[$i] -match '^info\|start\|') {
                 $first = -1
-                if ($lines[$i] -match '^info\|start\|P4-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
+                if ($lines[$i] -match '^info\|start\|P5-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
             }
-            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P4') { return $lines[$first..$i] }
+            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P5') { return $lines[$first..$i] }
         }
     } while ([datetime]::UtcNow -lt $deadline)
     throw 'No complete report for this launch. Check the foreground display and OrchardLab tag.'
@@ -50,7 +53,7 @@ $checks = @('page','abi','atomics','self','macho','invalid','mapped','overlap',
     'image','stack','cache','comm','heap','bsd','mach','bounds','direct','indirect','machframe','errorframe',
     'exclude','allocate','release','compact','replay','large','reclaim','samecode','native',
     'kernelargs','stacklimits','client','gateway','reply','guard','fork','workers','ipc','private','reaped',
-    'disconnect','arena','recycle','unmap','ports','messages','rights','retry')
+    'disconnect','arena','recycle','unmap','ports','messages','rights','retry','guest','launch','badarg')
 if ($LayoutOnly) {
     Write-Output 'Scope: fixture and handler checks only. Guest boot not tested.'
 } else {

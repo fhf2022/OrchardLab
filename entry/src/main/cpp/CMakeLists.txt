@@ -13,6 +13,8 @@ target_sources(ikernel PRIVATE probe.cpp)
 get_filename_component(LLVM_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)
 find_program(FIXTURE_CC clang HINTS "${LLVM_BIN}" NO_DEFAULT_PATH REQUIRED)
 find_program(FIXTURE_LD ld64.lld HINTS "${LLVM_BIN}" NO_DEFAULT_PATH REQUIRED)
+find_program(FIXTURE_READOBJ llvm-readobj HINTS "${LLVM_BIN}" NO_DEFAULT_PATH REQUIRED)
+find_program(FIXTURE_OBJCOPY llvm-objcopy HINTS "${LLVM_BIN}" NO_DEFAULT_PATH REQUIRED)
 set(SAMPLE "${CMAKE_CURRENT_BINARY_DIR}/orchard.macho")
 set(FIXTURE "${ROOT}/tests/fixture.c")
 set(SERVICE "${ROOT}/tests/service.S")
@@ -25,11 +27,24 @@ add_custom_command(OUTPUT "${SAMPLE}"
   COMMAND "${FIXTURE_LD}" -arch arm64 -platform_version ios 16.0 16.0
           -e _orchard_main -o "${SAMPLE}" fixture.o service.o
   DEPENDS "${FIXTURE}" "${SERVICE}" BYPRODUCTS fixture.o service.o VERBATIM)
+set(GUEST_SOURCE "${ROOT}/tests/guest.c")
+set(GUEST "${CMAKE_CURRENT_BINARY_DIR}/guest.macho")
+set(GUEST_TEXT "${CMAKE_CURRENT_BINARY_DIR}/guest.text")
+set(GUEST_CHECK "${CMAKE_CURRENT_SOURCE_DIR}/check-guest.cmake")
+# Only our own fixed, freestanding program is built here. No input file is
+# accepted from the device, the network or a configurable payload location.
+add_custom_command(OUTPUT "${GUEST}" "${GUEST_TEXT}"
+  COMMAND "${FIXTURE_CC}" -target arm64-apple-ios16.0 ${FIXTURE_FLAGS} -c "${GUEST_SOURCE}" -o guest.o
+  COMMAND "${CMAKE_COMMAND}" "-DREADOBJ=${FIXTURE_READOBJ}" -P "${GUEST_CHECK}"
+  COMMAND "${FIXTURE_LD}" -arch arm64 -platform_version ios 16.0 16.0 -e _main -o "${GUEST}" guest.o
+  COMMAND "${FIXTURE_OBJCOPY}" --dump-section "__TEXT,__text=guest.text" "${GUEST}" guest.copy
+  COMMAND "${CMAKE_COMMAND}" -E rm -f guest.copy
+  DEPENDS "${GUEST_SOURCE}" "${GUEST_CHECK}" BYPRODUCTS guest.o VERBATIM)
 configure_file(fixture.S.in fixture.S @ONLY)
-add_custom_target(fixture_data DEPENDS "${SAMPLE}")
+add_custom_target(fixture_data DEPENDS "${SAMPLE}" "${GUEST}" "${GUEST_TEXT}")
 add_dependencies(ikernel fixture_data)
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/fixture.S" TARGET_DIRECTORY ikernel
-  PROPERTIES OBJECT_DEPENDS "${SAMPLE}")
+  PROPERTIES OBJECT_DEPENDS "${SAMPLE};${GUEST};${GUEST_TEXT}")
 target_sources(ikernel PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fixture.S" layout.cpp)
 # Keep the guest dispatcher and assembly symbols local to this shared object.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/kernel/exports.map"

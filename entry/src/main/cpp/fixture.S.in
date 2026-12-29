@@ -6,4 +6,21 @@
 orchard_sample:
 .incbin "@SAMPLE@"
 orchard_end:
+.balign 8
+.global guest_image, guest_image_end
+.hidden guest_image, guest_image_end
+guest_image:
+.incbin "@GUEST@"
+guest_image_end:
+
+// Statically linked at build time, part of the HAP's signed native library.
+.section .text.orchard_guest,"ax",@progbits
+.balign 16
+.global orchard_guest_main, orchard_guest_end
+.hidden orchard_guest_main, orchard_guest_end
+.type orchard_guest_main, %function
+orchard_guest_main:
+.incbin "@GUEST_TEXT@"
+orchard_guest_end:
+.size orchard_guest_main, . - orchard_guest_main
 .section .note.GNU-stack,"",@progbits

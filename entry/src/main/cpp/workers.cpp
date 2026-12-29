@@ -24,6 +24,8 @@ constexpr uintptr_t tagAddress = output + sizeof(Reply);
 struct Packet {
     Call call;
     Reply data;
+    int value;
+    int invalid;
     uint64_t tag;
     pid_t sender;
     unsigned sequence;
@@ -67,10 +69,13 @@ int channel = -1;
 Slot* currentSlot = nullptr;
 unsigned sequence = 0;
 bool stopAfterTwo = false;
+int guestValue = -1, guestInvalid = 0;
 void request(Call* call)
 {
     Packet p{};
     p.call = *call;
+    p.value = guestValue;
+    p.invalid = guestInvalid;
     memcpy(&p.data, reinterpret_cast<const void*>(output), sizeof p.data);
     p.tag = *reinterpret_cast<volatile uint64_t*>(tagAddress);
     p.sender = getpid();
@@ -84,13 +89,23 @@ void request(Call* call)
     memcpy(reinterpret_cast<void*>(output), &p.data, sizeof p.data);
 }
 
-[[noreturn]] void runClient(int fd, unsigned index, Slot* slot)
+int enterMain(uintptr_t sp)
+{
+    const auto* p = reinterpret_cast<const uintptr_t*>(sp);
+    if (p[0] != idroid::vm::kGuestLo || p[1] != 3 || p[5] || p[7] || p[9]) return -2;
+    const auto* argv = reinterpret_cast<const char* const*>(p + 2);
+    return orchard_guest_main(3, argv, argv + 4, argv + 6);
+}
+
+[[noreturn]] void runClient(int fd, unsigned index, Slot* slot, const GuestLaunch& launch)
 {
     channel = fd;
     currentSlot = slot;
     auto* tag = reinterpret_cast<volatile uint64_t*>(tagAddress);
     if (*tag != parentTag) _exit(11);
     *tag = parentTag + index + 1;
+    guestValue = enterMain(launch.stacks[index]);
+    guestInvalid = enterMain(launch.stacks[2]);
     auto* data = reinterpret_cast<void*>(output);
     memset(data, 0x41 + index, sizeof(Reply));
     const auto status = orchard_services(data, request);
@@ -106,7 +121,7 @@ void request(Call* call)
     _exit(0);
 }
 
-int start(Worker* workers, unsigned index, bool earlyExit)
+int start(Worker* workers, unsigned index, bool earlyExit, const GuestLaunch& launch)
 {
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return errno;
@@ -125,7 +140,7 @@ int start(Worker* workers, unsigned index, bool earlyExit)
         close(pair[0]);
         for (unsigned i = 0; i < index; ++i) close(workers[i].channel);
         stopAfterTwo = earlyExit && index == 0;
-        runClient(pair[1], index, workers[index].slot);
+        runClient(pair[1], index, workers[index].slot, launch);
     }
     const int error = pid < 0 ? errno : 0;
     close(pair[1]);
@@ -158,7 +173,7 @@ bool finish(const Worker& worker, int expectedExit)
 }
 }
 
-WorkerResult testWorkers(bool earlyExit)
+WorkerResult testWorkers(bool earlyExit, const GuestLaunch& launch)
 {
     WorkerResult result;
     result.error = idroid::shm::try_init();
@@ -175,7 +190,7 @@ WorkerResult testWorkers(bool earlyExit)
     Reply saved{};
     memcpy(&saved, data, sizeof saved);
     for (unsigned i = 0; i < 2 && !result.error; ++i) {
-        result.error = start(workers, i, earlyExit);
+        result.error = start(workers, i, earlyExit, launch);
         if (result.error) break;
         ++result.started;
     }
@@ -197,6 +212,9 @@ WorkerResult testWorkers(bool earlyExit)
                 result.error = EPROTO;
                 break;
             }
+            if (n == 1) result.values[i] = p.value;
+            if (p.value != result.values[i] || p.invalid != -1) { result.error = EPROTO; break; }
+            if (i == 1 && n == 1) result.rejectedInput = true;
             memcpy(data, &p.data, sizeof p.data);
             serve(&p.call);
             memcpy(&p.data, data, sizeof p.data);

@@ -9,6 +9,8 @@ const labels: Map<string, string> = new Map<string, string>([
   ['macho', 'Mach-O 样本解析'], ['invalid', '截断样本拒绝'],
   ['samecode', '同源函数的 ARM64 指令逐字节比对'], ['native', '签名原生函数读取分发结果'],
   ['kernelargs', '启动栈参数与对齐'], ['stacklimits', '非法启动栈参数拒绝'],
+  ['guest', 'iOS 专用样本的静态入口'], ['launch', '17 + 25 和 123 + 456 的运行结果'],
+  ['badarg', '非数字参数拒绝'],
   ['client', '直接调用样本的指令比对'], ['gateway', 'ARM64 寄存器与条件标志'],
   ['reply', '直接分发结果读回'], ['guard', '越界及未支持的服务拒绝'],
   ['workers', '同时启动两个工作进程'], ['ipc', '交替处理跨进程请求'],
@@ -118,7 +120,7 @@ struct Index {
     Column() {
       Scroll() {
         Column({ space: 16 }) {
-          Text('果园实验室     /     P4 · 多进程通信').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+          Text('果园实验室     /     P5 · ARM64 样本').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
           Text(this.status).fontSize(27).fontWeight(FontWeight.Bold).fontColor('#103832')
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}`)
             .fontSize(14).fontColor('#536963')

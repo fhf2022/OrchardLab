@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <span>
 
+extern "C" int orchard_guest_main(int, const char* const*, const char* const*, const char* const*);
+
 namespace orchard {
 inline constexpr uintptr_t stackTop = 0x170000000ull;
 struct Region {
@@ -56,6 +58,8 @@ struct WorkerResult {
     bool rightsReleased = false;
     unsigned messages = 0;
     unsigned retries = 0;
+    int values[2] = {-1, -1};
+    bool rejectedInput = false;
     bool recycled = false;
     bool released = false;
     unsigned started = 0;
@@ -64,13 +68,18 @@ struct WorkerResult {
     bool reaped = false;
     int error = 0;
 };
-WorkerResult testWorkers(bool earlyExit);
+struct GuestLaunch {
+    uintptr_t stacks[3]{};
+    size_t codeBytes = 0;
+};
+WorkerResult testWorkers(bool earlyExit, const GuestLaunch& launch);
 
 struct CompactResult {
     bool reserved = false;
     bool layout = false;
     bool large = false;
     bool released = false;
+    size_t guestBytes = 0;
     WorkerResult workers;
     bool disconnect = false;
     int error = 0;

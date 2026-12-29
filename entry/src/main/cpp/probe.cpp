@@ -109,6 +109,11 @@ void addressSpace(const Report& r)
         r.check("reclaim", compact.released, compact.error, "68 GiB");
         if (compact.layout) {
             const auto& workers = compact.workers;
+            r.check("guest", compact.guestBytes != 0, compact.error,
+                    "LC_MAIN · " + std::to_string(compact.guestBytes) + " B");
+            r.check("launch", workers.values[0] == 42 && workers.values[1] == 579, workers.error,
+                    std::to_string(workers.values[0]) + " / " + std::to_string(workers.values[1]));
+            r.check("badarg", workers.rejectedInput, workers.error, "19x → -1");
             r.check("arena", workers.arena, workers.error, "8 GiB · memfd");
             r.check("ports", workers.ports, workers.error, "1 broker + 2 Mach tasks");
             r.check("retry", workers.retries == 10, workers.error, "10 × MACH_RCV_TOO_LARGE");
