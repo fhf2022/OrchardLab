@@ -4,5 +4,5 @@ platform: ios
 install-name: '@rpath/OrchardTime.dylib'
 exports:
   - archs: [ arm64 ]
-    symbols: [ _gettimeofday, _mach_timebase_info, _orchard_framebuffer, dyld_stub_binder ]
+    symbols: [ _getpid, _getppid, _gettimeofday, _mach_timebase_info, _orchard_framebuffer, dyld_stub_binder ]
 ...

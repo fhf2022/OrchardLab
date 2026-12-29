@@ -1,0 +1,114 @@
+diff --git a/kernel/proc.cpp b/kernel/proc.cpp
+index 0b390c8..c87640a 100644
+--- a/kernel/proc.cpp
++++ b/kernel/proc.cpp
+@@ -937,13 +937,16 @@ uint8_t tweak_daemon(const char* gpath) {
+   return 0;
+ }
+ 
+-void init_first(int32_t pid) {
++static bool embedded_session = false;
++static void init_table(int32_t pid, bool embedded) {
+   // Keep orphaned host children in this guest system, so its first process can reap
+   // them and release their tasks even when their original parent has already exited.
+   g = shm::make<Table>();
+-  g->subreaper = prctl(PR_SET_CHILD_SUBREAPER, 1) == 0;
+-  if (!g->subreaper)
+-    logf("ikernel: child subreaper unavailable: %s", strerror(errno));
++  if (!embedded) {
++    g->subreaper = prctl(PR_SET_CHILD_SUBREAPER, 1) == 0;
++    if (!g->subreaper)
++      logf("ikernel: child subreaper unavailable: %s", strerror(errno));
++  }
+   g->next_pid = pid + 1;
+   g->pressure.store({80, false});  // until the first pressure sample
+   shared_slot("personas", 32 * 1024);
+@@ -973,6 +976,70 @@ void init_first(int32_t pid) {
+   g_task_hold = &self().hold;
+ }
+ 
++void init_first(int32_t pid) { init_table(pid, false); }
++
++bool begin_embedded() {
++  if (g || g_task_hold || embedded_session || ipc::current_task() != 0) return false;
++  const int32_t pid = ipc::pid_of_task(0);
++  if (pid <= 0) return false;
++  init_table(pid, true);
++  embedded_session = true;
++  return true;
++}
++
++// The broker registers each already-created task exactly once. No process
++// watcher, helper, guest signal handler, or application-wide prctl change.
++bool bind_embedded(int task, int32_t host_pid) {
++  if (!embedded_session || g_self || ipc::current_task() != 0 || task <= 0 ||
++      task >= kMaxProcs || host_pid <= 0 || by_host_pid(host_pid)) return false;
++  const int32_t pid = ipc::pid_of_task(task);
++  Proc& p = g->procs[task];
++  if (pid <= 0 || p.pid || by_pid(pid)) return false;
++  p.pid = pid;
++  p.ppid = self().pid;
++  p.parent_slot = 0;
++  p.task = task;
++  p.host_pid = host_pid;
++  p.host_pgid = self().host_pgid;
++  p.pgid = self().pgid;
++  p.sid = self().sid;
++  p.cred = self().cred;
++  p.persona = self().persona;
++  p.asid = self().asid;
++  p.used = true;
++  return true;
++}
++
++bool select_embedded(int task) {
++  if (!embedded_session || task < 0 || task >= kMaxProcs || ipc::current_task() != g_self) return false;
++  const Proc& p = g->procs[task];
++  if (!p.used || p.task != task || p.pid != ipc::pid_of_task(task)) return false;
++  ipc::become_task(task);
++  g_self = task;
++  g_task_hold = &self().hold;
++  return true;
++}
++
++bool unbind_embedded(int task, int32_t host_pid) {
++  if (!embedded_session || g_self || ipc::current_task() != 0 || task <= 0 || task >= kMaxProcs) return false;
++  Proc& p = g->procs[task];
++  if (!p.used || p.host_pid != host_pid) return false;
++  p.used = false;
++  return true;
++}
++
++bool end_embedded() {
++  if (!embedded_session || g_self || ipc::current_task() != 0) return false;
++  for (int i = 1; i < kMaxProcs; ++i)
++    if (g->procs[i].used) return false;
++  g_task_hold = nullptr;
++  for (void* slot : g->slots) shm::free(slot);
++  shm::free(g);
++  g = nullptr;
++  embedded_session = false;
++  return true;
++}
++
+ int32_t self_pid() { return self().pid; }
+ 
+ void post_signal(int32_t pid, int dsig) {
+diff --git a/kernel/proc.h b/kernel/proc.h
+index f12189c..02becf7 100644
+--- a/kernel/proc.h
++++ b/kernel/proc.h
+@@ -21,6 +21,13 @@ namespace idroid::proc {
+ void init_first(int32_t pid);
+ int32_t self_pid();
+ 
++// Serialized, host-owned worker sessions only. The host is the sole reaper.
++bool begin_embedded();
++bool bind_embedded(int task, int32_t host_pid);
++bool select_embedded(int task);
++bool unbind_embedded(int task, int32_t host_pid);
++bool end_embedded();
++
+ // Private file-table helpers have no guest PID. Pair every successful
+ // clone_helper with wait_helper so pid 1 can collect abandoned helpers.
+ int clone_helper(int (*fn)(void*), void* stack, int flags, void* arg);

@@ -17,6 +17,20 @@ inline constexpr uintptr_t output = stackTop - idroid::vm::kPage + 256;
 extern "C" unsigned orchard_services(void*, void (*)(Call*));
 void serve(Call* call);
 
+inline constexpr int32_t brokerPid = 100;
+inline constexpr int32_t guestPid(unsigned i) { return brokerPid + 1 + i; }
+
+struct ProcessSession {
+    struct Binding { int task = -1; int32_t host = -1; };
+    Binding clients[2];
+    bool active = false;
+    bool open();
+    bool bind(unsigned i, int task, int32_t host);
+    bool identity(unsigned i, Call& call);
+    bool remove(unsigned i);
+    bool close();
+};
+
 struct ReplyPorts {
     struct Endpoint {
         int task = -1;

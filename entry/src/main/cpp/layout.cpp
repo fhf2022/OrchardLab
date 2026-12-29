@@ -425,7 +425,8 @@ int runSum(const char* left, const char* right, GuestFrame* frame)
     if (prepareGuest(launch, args, unused)) return -2;
     const auto r = runWorkers(false, launch, frame);
     if (r.error || !r.isolated || !r.reaped || !r.rightsReleased || !r.released || !r.recycled ||
-        r.imports != 4 || r.frames != 2 || r.messages != 4 || r.replies != 4 || r.values[0] != r.values[1] ||
+        !r.processes || !r.unbound || r.imports != 2 * brokerCalls || r.identities != 4 || r.frames != 2 ||
+        r.messages != r.imports || r.replies != r.imports || r.values[0] != r.values[1] ||
         r.values[0] < 0 || r.values[0] > 19998) return -2;
     return r.values[0];
 }
@@ -494,9 +495,10 @@ CompactResult inspectCompact()
             result.workers = runWorkers(false, launch);
             if (result.workers.isolated && result.workers.released) {
                 const auto recovery = runWorkers(true, launch);
-                result.disconnect = recovery.reaped && recovery.isolated && recovery.replies == 9 &&
-                    recovery.messages == 9 && recovery.retries == 9 && recovery.recycled &&
-                    recovery.imports == 4 && recovery.frames == 1 &&
+                result.disconnect = recovery.reaped && recovery.isolated && recovery.replies == 11 &&
+                    recovery.messages == 11 && recovery.retries == 11 && recovery.recycled &&
+                    recovery.imports == 6 && recovery.identities == 2 && recovery.frames == 1 &&
+                    recovery.processes && recovery.unbound &&
                     recovery.values[0] == -1 && recovery.values[1] == 579 &&
                     recovery.released && recovery.rightsReleased;
                 if (result.disconnect) {
@@ -505,8 +507,9 @@ CompactResult inspectCompact()
                     const auto stream = runWorkers(false, launch);
                     result.stream = stream.isolated && stream.reaped && stream.released && stream.recycled &&
                         stream.rightsReleased && stream.surfacesReleased && stream.seeds && stream.handoff &&
-                        stream.started == 2 && stream.imports == 4 * streamRounds &&
-                        stream.replies == 4 * streamRounds && stream.messages == stream.replies &&
+                        stream.started == 2 && stream.processes && stream.unbound &&
+                        stream.imports == 2 * brokerCalls * streamRounds && stream.identities == 4 * streamRounds &&
+                        stream.replies == stream.imports && stream.messages == stream.replies &&
                         stream.retries == stream.replies && stream.frames == 2 * streamRounds;
                 }
             }

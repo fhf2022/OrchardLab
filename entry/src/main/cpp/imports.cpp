@@ -110,6 +110,8 @@ bool resolve(Bytes file, const Imports& t, GuestImport (&slots)[importCount])
         const auto offset = read<uint32_t>(n);
         if (named(strings, offset, "_gettimeofday")) slots[i] = GuestImport::Clock;
         else if (named(strings, offset, "_mach_timebase_info")) slots[i] = GuestImport::Scale;
+        else if (named(strings, offset, "_getpid")) slots[i] = GuestImport::Pid;
+        else if (named(strings, offset, "_getppid")) slots[i] = GuestImport::Parent;
         else if (named(strings, offset, "_orchard_framebuffer")) slots[i] = GuestImport::Frame;
         else return false;
         for (unsigned j = 0; j < i; ++j) if (slots[j] == slots[i]) return false;

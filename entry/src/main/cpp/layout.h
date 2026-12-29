@@ -56,6 +56,9 @@ SparseResult inspectSparse();
 struct WorkerResult {
     bool arena = false;
     bool ports = false;
+    bool processes = false;
+    bool unbound = false;
+    unsigned identities = 0;
     bool rightsReleased = false;
     unsigned messages = 0;
     unsigned retries = 0;
@@ -75,8 +78,10 @@ struct WorkerResult {
     bool reaped = false;
     int error = 0;
 };
-enum class GuestImport { Clock, Scale, Frame };
-inline constexpr unsigned importCount = 3;
+enum class GuestImport { Clock, Scale, Pid, Parent, Frame };
+inline constexpr unsigned importCount = 5;
+// Four brokered calls and one local framebuffer import per entry.
+inline constexpr unsigned brokerCalls = importCount - 1;
 inline constexpr unsigned streamRounds = 16;
 struct GuestLaunch {
     uintptr_t stacks[3]{};

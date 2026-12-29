@@ -11,7 +11,7 @@ const labels: Map<string, string> = new Map<string, string>([
   ['kernelargs', '启动栈参数与对齐'], ['stacklimits', '非法启动栈参数拒绝'],
   ['guest', 'iOS 专用样本的静态入口'], ['launch', '17 + 25 和 123 + 456 的运行结果'],
   ['badarg', '非数字参数拒绝'],
-  ['imports', 'iOS 入口调用 BSD 与 Mach 时间函数'],
+  ['imports', 'iOS 入口调用时间与进程服务'],
   ['interactive', '独立运行与输入边界'],
   ['frames', '工作进程绘制帧与像素校验'],
   ['surfaces', 'iDroid 图形缓冲区与行宽'], ['seeds', '读写锁与画面版本号'],
@@ -27,6 +27,7 @@ const labels: Map<string, string> = new Map<string, string>([
   ['disconnect', '一方提前退出，另一方继续完成'],
   ['arena', 'iDroid 共享内存预留'], ['recycle', '回收并清零共享内存'],
   ['unmap', '释放共享区域'],
+  ['processes', '来宾进程号与父进程号'], ['unbound', '退出后清除进程映射'],
   ['ports', '独立任务与跨任务发送权'], ['messages', '同名端口隔离与完整接收'],
   ['retry', '缓冲区不足时保留消息'],
   ['rights', '端口销毁与失效验证'],
@@ -108,7 +109,7 @@ struct Index {
     this.painted = false;
     if (!this.answer.length || !this.display.surface.length) return;
     this.painted = orchard.present(this.display.surface);
-    this.sampleNote = this.painted ? '双进程画面一致，已完成 4 次时间服务调用' : '画面提交失败，请重新运行';
+    this.sampleNote = this.painted ? '双进程画面一致，已核对时间和进程身份' : '画面提交失败，请重新运行';
   }
 
   valid(): boolean {
@@ -256,7 +257,7 @@ struct Index {
           Row() {
             Text('果园实验室').fontColor('#133D33').fontSize(26).fontWeight(FontWeight.Bold)
             Blank()
-            Text('P7.1').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+            Text('P8').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
           }.width('100%')
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}  ·  原生 HAP`)
             .fontSize(14).fontColor('#536963')

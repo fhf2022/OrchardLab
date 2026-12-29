@@ -117,7 +117,9 @@ void addressSpace(const Report& r)
             for (auto symbol : compact.imports) {
                 if (!order.empty()) order += " → ";
                 order += symbol == orchard::GuestImport::Clock ? "BSD" :
-                    symbol == orchard::GuestImport::Scale ? "Mach" : "Frame";
+                    symbol == orchard::GuestImport::Scale ? "Mach" :
+                    symbol == orchard::GuestImport::Pid ? "PID" :
+                    symbol == orchard::GuestImport::Parent ? "PPID" : "Frame";
             }
             r.check("binding", compact.guestBytes != 0, compact.error, order);
             r.check("frames", workers.frames == 2, workers.error, "2 × 272 × 96 · BGRA");
@@ -129,21 +131,24 @@ void addressSpace(const Report& r)
             r.check("launch", workers.values[0] == 42 && workers.values[1] == 579, workers.error,
                     std::to_string(workers.values[0]) + " / " + std::to_string(workers.values[1]));
             r.check("badarg", workers.rejectedInput, workers.error, "19x → -1");
-            r.check("imports", workers.imports == 4 && workers.values[0] == 42 && workers.values[1] == 579,
-                    workers.error, "2 × gettimeofday + mach_timebase_info");
+            r.check("imports", workers.imports == 8 && workers.values[0] == 42 && workers.values[1] == 579,
+                    workers.error, "2 × 4 · BSD + Mach");
+            r.check("processes", workers.processes && workers.identities == 4, workers.error,
+                    "PID 101 / 102 · PPID 100");
+            r.check("unbound", workers.unbound, workers.error, "3 → 1 · proc::guest_pids");
             r.check("arena", workers.arena, workers.error, "8 GiB · memfd");
             r.check("ports", workers.ports, workers.error, "1 broker + 2 Mach tasks");
-            r.check("retry", workers.retries == 14, workers.error, "14 × MACH_RCV_TOO_LARGE");
-            r.check("messages", workers.messages == 14, workers.error, "14 / 14 · Mach IPC");
+            r.check("retry", workers.retries == 18, workers.error, "18 × MACH_RCV_TOO_LARGE");
+            r.check("messages", workers.messages == 18, workers.error, "18 / 18 · Mach IPC");
             r.check("rights", workers.rightsReleased, 0, "MACH_RCV_INVALID_NAME");
             r.check("workers", workers.started == 2, workers.error, "2 × fork");
-            r.check("ipc", workers.replies == 14, workers.error, "14 / 14 · SOCK_SEQPACKET");
+            r.check("ipc", workers.replies == 18, workers.error, "18 / 18 · SOCK_SEQPACKET");
             r.check("private", workers.isolated, workers.error, "2 × COW");
             r.check("reaped", workers.reaped, 0, "2 × waitpid");
             r.check("recycle", workers.recycled, 0, "shm::alloc");
             r.check("unmap", workers.released, workers.error, "shm::release_arena");
-            r.check("disconnect", compact.disconnect, 0, "2 + 7 · EOF");
-            r.check("stream", compact.stream, 0, "2 × 16 frames · 64 Mach IPC");
+            r.check("disconnect", compact.disconnect, 0, "2 + 9 · EOF");
+            r.check("stream", compact.stream, 0, "2 × 16 frames · 128 Mach IPC");
         }
     }
     if (compact.released) {

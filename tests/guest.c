@@ -7,6 +7,8 @@
 #include "guest-abi.h"
 extern int gettimeofday(struct GuestTime*, void*);
 extern int mach_timebase_info(struct GuestTimebase*);
+extern int getpid(void);
+extern int getppid(void);
 extern struct GuestFrame* orchard_framebuffer(void);
 
 // Seven-segment display rendered entirely by the iOS target, with no fonts
@@ -63,6 +65,9 @@ int main(int argc, const char* const* argv, const char* const* envp, const char*
     if (gettimeofday(&time, (void*)0) || time.seconds <= 0 ||
         time.micros < 0 || time.micros >= 1000000) return -2;
     if (mach_timebase_info(&scale) || scale.numer != 125 || scale.denom != 3) return -3;
+    const int pid = getpid();
+    const int parent = getppid();
+    if (pid <= 0 || parent <= 0 || pid == parent) return -5;
     struct GuestFrame* frame = orchard_framebuffer();
     if (!frame) return -4;
     draw(frame, sum);

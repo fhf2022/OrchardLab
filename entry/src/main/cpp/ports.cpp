@@ -10,8 +10,6 @@ constexpr uint32_t receiveRight = 1;
 constexpr uint32_t copySend = 19;
 constexpr uint32_t makeSend = 20;
 constexpr uint64_t inbox = output + 512;
-constexpr int32_t brokerPid = 100; // Synthetic guest ids, never host pids.
-constexpr int32_t guestPid(unsigned i) { return brokerPid + 1 + i; }
 constexpr uint32_t moveSend = 17;
 constexpr uint32_t receiveLargeIdentity = 0x4 | 0x8;
 // Only the serialized parent uses the upstream IPC tables. There are no

@@ -20,7 +20,10 @@
 namespace orchard {
 namespace {
 using namespace direct;
-constexpr unsigned services = 7;
+constexpr unsigned services = brokerCalls + 5; // imports plus the register exercise
+constexpr unsigned frameSteps = brokerCalls + 1; // final step publishes pixels
+constexpr uint64_t bsdPid = idroid::gen::B_getpid;
+constexpr uint64_t bsdParent = idroid::gen::B_getppid;
 constexpr uint64_t bsdClock = idroid::gen::B_gettimeofday;
 constexpr uint64_t machScale = -static_cast<int64_t>(idroid::gen::M_mach_timebase_info_trap);
 constexpr int earlyCode = 42;
@@ -166,9 +169,18 @@ int readScale(GuestTimebase* scale)
     memcpy(scale, reinterpret_cast<const void*>(output + offsetof(Reply, ratio)), sizeof *scale);
     return 0;
 }
+int readIdentity(uint64_t service)
+{
+    Call call{0, 0, service, 0};
+    request(&call);
+    if ((call.flags & (1ull << 29)) || call.x0 > INT32_MAX) return -1;
+    return static_cast<int>(call.x0);
+}
+int readPid() { return readIdentity(bsdPid); }
+int readParent() { return readIdentity(bsdParent); }
 GuestFrame* clientFrame() { return currentSlot->frame; }
 struct GuestApi { uintptr_t slots[importCount]; };
-static_assert(sizeof(GuestTime) == 16 && sizeof(GuestTimebase) == 8 && sizeof(GuestApi) == 24);
+static_assert(sizeof(GuestTime) == 16 && sizeof(GuestTimebase) == 8 && sizeof(GuestApi) == sizeof(uintptr_t) * importCount);
 extern "C" int orchard_enter_main(int, const char* const*, const char* const*, const char* const*, const GuestApi*);
 
 int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input = nullptr)
@@ -182,6 +194,8 @@ int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input =
         switch (launch.imports[i]) {
             case GuestImport::Clock: imports.slots[i] = reinterpret_cast<uintptr_t>(&readClock); break;
             case GuestImport::Scale: imports.slots[i] = reinterpret_cast<uintptr_t>(&readScale); break;
+            case GuestImport::Pid: imports.slots[i] = reinterpret_cast<uintptr_t>(&readPid); break;
+            case GuestImport::Parent: imports.slots[i] = reinterpret_cast<uintptr_t>(&readParent); break;
             case GuestImport::Frame: imports.slots[i] = reinterpret_cast<uintptr_t>(&clientFrame); break;
         }
     }
@@ -204,7 +218,7 @@ int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input =
     for (unsigned round = 0; round < launch.rounds; ++round) {
         guestValue = -1;
         guestValue = enterMain(launch, index, round ? &input : nullptr);
-        if (guestValue < 0 || sequence != 3 * round + 2) _exit(15);
+        if (guestValue < 0 || sequence != frameSteps * round + brokerCalls) _exit(15);
         if (!launch.interactive) break;
         Packet result{};
         result.sender = getpid();
@@ -294,9 +308,10 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
     result.arena = true;
     ReplyPorts ports;
     result.ports = ports.open();
-    if (!result.ports) result.error = EPROTO;
+    ProcessSession processes;
+    if (!result.ports || !processes.open()) result.error = EPROTO;
     Worker workers[2];
-    const bool active = result.ports && idroid::iosurface::begin_embedded(idroid::ipc::pid_of_task(ports.broker));
+    const bool active = !result.error && idroid::iosurface::begin_embedded(idroid::ipc::pid_of_task(ports.broker));
     bool created = active;
     for (auto& w : workers) {
         w.slot = new (idroid::shm::alloc(sizeof(Slot))) Slot{};
@@ -315,10 +330,12 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
         result.error = start(workers, i, earlyExit, launch);
         if (result.error) break;
         ++result.started;
+        if (!processes.bind(i, ports.endpoints[i].task, workers[i].pid)) result.error = EPROTO;
     }
+    result.processes = !result.error && result.started == 2;
     // Both clients are alive before the parent answers the first request.
     bool sawDisconnect = false;
-    const unsigned calls = launch.interactive ? launch.rounds * 3 : services;
+    const unsigned calls = launch.interactive ? launch.rounds * frameSteps : services;
     for (unsigned n = 1; n <= calls && !result.error; ++n) {
         for (unsigned i = 0; i < 2; ++i) {
             if (i == 0 && sawDisconnect) continue;
@@ -326,7 +343,7 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
             auto& worker = workers[i];
             const auto event = receive(worker.channel, *worker.slot, 2 * n - 1, p);
             if (earlyExit && !i && n == 3 && event == Event::Closed) {
-                sawDisconnect = ports.retire(i);
+                sawDisconnect = processes.remove(i) && ports.retire(i);
                 if (!sawDisconnect) { result.error = EPROTO; break; }
                 continue;
             }
@@ -335,9 +352,9 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
                 result.error = EPROTO;
                 break;
             }
-            const unsigned phase = launch.interactive ? (n - 1) % 3 + 1 : n;
-            if (launch.interactive && phase == 3) {
-                const unsigned round = n / 3 - 1;
+            const unsigned phase = launch.interactive ? (n - 1) % frameSteps + 1 : n;
+            if (launch.interactive && phase == frameSteps) {
+                const unsigned round = n / frameSteps - 1;
                 result.values[i] = p.value;
                 if (launch.rounds > 1) {
                     const int expected = round ? nextExample(round - 1, i).value : (i == 0 ? 42 : 579);
@@ -356,7 +373,7 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
                 if (!publish(worker.channel, *worker.slot, 2 * n, p)) { result.error = EPIPE; break; }
                 continue;
             }
-            if (n == 3) result.values[i] = p.value;
+            if (n == frameSteps) result.values[i] = p.value;
             if (p.data.guard[0] != 0x41 + i || p.invalid != -1 ||
                 p.value != (launch.interactive ? -1 : result.values[i])) { result.error = EPROTO; break; }
             if (i == 1 && n == 1) result.rejectedInput = true;
@@ -368,9 +385,18 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
                 }
                 ++result.imports;
             }
-            memcpy(data, &p.data, sizeof p.data);
-            serve(&p.call);
-            memcpy(&p.data, data, sizeof p.data);
+            if (phase == 3 || phase == 4) {
+                if (p.call.x16 != (phase == 3 ? bsdPid : bsdParent) || !processes.identity(i, p.call)) {
+                    result.error = EPROTO;
+                    break;
+                }
+                ++result.identities;
+                ++result.imports;
+            } else {
+                memcpy(data, &p.data, sizeof p.data);
+                serve(&p.call);
+                memcpy(&p.data, data, sizeof p.data);
+            }
             if (!ports.deliver(i, n, p.call, p.data)) { result.error = EPROTO; break; }
             ++result.messages;
             if (!publish(worker.channel, *worker.slot, 2 * n, p)) { result.error = EPIPE; break; }
@@ -412,6 +438,8 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
     const bool detached = !active || idroid::iosurface::end_embedded();
     result.surfacesReleased = closed && detached;
     if (!result.surfacesReleased && !result.error) result.error = EBUSY;
+    result.unbound = processes.close();
+    if (!result.unbound && !result.error) result.error = EBUSY;
     result.rightsReleased = ports.close();
     result.isolated = ok && !result.error && *tag == parentTag && sawDisconnect == earlyExit;
     memcpy(data, &saved, sizeof saved);
@@ -424,7 +452,7 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
     result.recycled = check == reinterpret_cast<const uint8_t*>(workers[1].slot);
     for (size_t i = 0; i < sizeof(Slot); ++i) if (check[i]) result.recycled = false;
     idroid::shm::free(check);
-    const int released = idroid::ipc::detach_single_task() && detached ? idroid::shm::release_arena() : EBUSY;
+    const int released = !processes.active && idroid::ipc::detach_single_task() && detached ? idroid::shm::release_arena() : EBUSY;
     result.released = released == 0;
     if (!result.error) result.error = released;
     return result;
