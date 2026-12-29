@@ -38,7 +38,7 @@ void inspectLocal(Job& job)
 void execute(napi_env, void* opaque)
 {
     auto& job = *static_cast<Job*>(opaque);
-    job.add("info|start|P3-" + std::to_string(Clock::now().time_since_epoch().count()));
+    job.add("info|start|P4-" + std::to_string(Clock::now().time_since_epoch().count()));
     using CheckSupport = bool (*)();
     auto supported = reinterpret_cast<CheckSupport>(dlsym(RTLD_DEFAULT, "OH_Ability_IsNativeChildProcessSupported"));
     if (supported) job.add(supported() ? "info|support|true" : "info|support|false");
@@ -92,7 +92,7 @@ void finish(napi_env env, napi_status status, void* opaque)
 {
     std::unique_ptr<Job> job(static_cast<Job*>(opaque));
     if (status != napi_ok) job->add("fail|worker|cancelled");
-    job->add("info|end|P3");
+    job->add("info|end|P4");
     napi_value result{};
     napi_create_string_utf8(env, job->output.c_str(), job->output.size(), &result);
     napi_resolve_deferred(env, job->deferred, result);

@@ -1,0 +1,80 @@
+diff --git a/kernel/shm.cpp b/kernel/shm.cpp
+index 49f1932..ab71fc3 100644
+--- a/kernel/shm.cpp
++++ b/kernel/shm.cpp
+@@ -451,10 +451,26 @@ bool spin_for_change(SpinSite site, uint32_t key, std::atomic<uint32_t>* w, uint
+ }
+ 
+ void init() {
++  if (int error = try_init()) fatal("shared arena: %s", strerror(error));
++}
++
++int try_init() {
++  if (g_base) return EALREADY;
+   tick_rate();
+   // Arena reclamation follows host pages, independently of the guest granule.
+   const long page = sysconf(_SC_PAGESIZE);
+-  if (page < 4096 || (page & (page - 1))) fatal("shared arena: bad host page size");
++  if (page < 4096 || (page & (page - 1))) return EINVAL;
++  int fd = static_cast<int>(syscall(SYS_memfd_create, "ikernel-shared", 1 /*MFD_CLOEXEC*/));
++  if (fd < 0) return errno;
++  if (ftruncate(fd, static_cast<off_t>(kArenaSize)) != 0) {
++    const int error = errno;
++    close(fd);
++    return error;
++  }
++  void* p = mmap(nullptr, kArenaSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE, fd, 0);
++  const int map_error = p == MAP_FAILED ? errno : 0;
++  close(fd);
++  if (map_error) return map_error;
+   g_page = static_cast<size_t>(page);
+   // Keep per-process quiesce atomics on a MADV_WIPEONFORK page so launchd's worker
+   // threads do not take COW page faults + TLB shootdowns after every fork().
+@@ -466,11 +482,6 @@ void init() {
+       munmap(qp, 4096);
+     }
+   }
+-  int fd = static_cast<int>(syscall(SYS_memfd_create, "ikernel-shared", 1 /*MFD_CLOEXEC*/));
+-  if (fd < 0 || ftruncate(fd, static_cast<off_t>(kArenaSize)) != 0) fatal("shared arena: memfd");
+-  void* p = mmap(nullptr, kArenaSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE, fd, 0);
+-  if (p == MAP_FAILED) fatal("shared arena: mmap");
+-  close(fd);
+ #ifdef MADV_DONTDUMP
+   // Exclude the 8 GiB sparse memfd arena from Linux core dumps: when
+   // RLIMIT_CORE is unlimited (for example inside Docker containers),
+@@ -482,6 +493,20 @@ void init() {
+   g_hdr = reinterpret_cast<Header*>(g_base);
+   new (g_hdr) Header();
+   g_hdr->bump = (sizeof(Header) + 63) & ~63ull;
++  return 0;
++}
++
++int release_arena() {
++  if (!g_base) return EINVAL;
++  if (g_q != &g_quiesce_fallback) {
++    if (munmap(g_q, 4096) != 0) return errno;
++    g_q = &g_quiesce_fallback;
++  }
++  if (munmap(g_base, kArenaSize) != 0) return errno;
++  g_hdr = nullptr;
++  g_base = nullptr;
++  g_page = 0;
++  return 0;
+ }
+ 
+ namespace {
+diff --git a/kernel/shm.h b/kernel/shm.h
+index 1821e8d..0b4a2f0 100644
+--- a/kernel/shm.h
++++ b/kernel/shm.h
+@@ -14,6 +14,10 @@ namespace idroid::shm {
+ 
+ // Maps the arena (call once, in the first process).
+ void init();
++// Embedding API: return an errno instead of exiting the application.
++int try_init();
++// Only after all users have stopped and all child processes have exited.
++int release_arena();
+ 
+ // Allocation from the arena (zeroed). Thread- and process-safe.
+ void* alloc(size_t size);

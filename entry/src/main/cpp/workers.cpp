@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "direct.h"
 #include "commpage.h"
+#include "shm.h"
+#include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <new>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -24,26 +27,43 @@ struct Packet {
     pid_t sender;
     unsigned sequence;
 };
+// Each endpoint owns the packet until it publishes its next turn. The Unix
+// socket carries only a 32-bit notification, never registers or guest bytes.
+struct Slot {
+    std::atomic<uint32_t> turn{0};
+    Packet packet{};
+};
+static_assert(std::atomic<uint32_t>::is_always_lock_free);
 struct Worker {
     int channel = -1;
     pid_t pid = -1;
+    Slot* slot = nullptr;
 };
-bool transmit(int fd, const Packet& message)
+bool publish(int fd, Slot& slot, uint32_t turn, const Packet& message)
 {
+    slot.packet = message;
+    slot.turn.store(turn, std::memory_order_release);
     ssize_t n;
-    do { n = send(fd, &message, sizeof message, MSG_NOSIGNAL); } while (n < 0 && errno == EINTR);
-    return n == sizeof message;
+    do { n = send(fd, &turn, sizeof turn, MSG_NOSIGNAL); } while (n < 0 && errno == EINTR);
+    return n == sizeof turn;
 }
-ssize_t receive(int fd, Packet& message)
+enum class Event { Ready, Closed, Invalid };
+Event receive(int fd, Slot& slot, uint32_t expected, Packet& message)
 {
+    uint32_t turn = 0;
     ssize_t n;
-    do { n = recv(fd, &message, sizeof message, MSG_TRUNC); } while (n < 0 && errno == EINTR);
-    return n;
+    do { n = recv(fd, &turn, sizeof turn, MSG_TRUNC); } while (n < 0 && errno == EINTR);
+    if (n == 0) return Event::Closed;
+    if (n != sizeof turn || turn != expected || slot.turn.load(std::memory_order_acquire) != expected)
+        return Event::Invalid;
+    message = slot.packet;
+    return Event::Ready;
 }
 
 // These variables are set only in the forked copies. Never enter ArkTS, the
 // allocator, logging or the iDroid kernel from a child of the threaded runtime.
 int channel = -1;
+Slot* currentSlot = nullptr;
 unsigned sequence = 0;
 bool stopAfterTwo = false;
 void request(Call* call)
@@ -54,7 +74,8 @@ void request(Call* call)
     p.tag = *reinterpret_cast<volatile uint64_t*>(tagAddress);
     p.sender = getpid();
     p.sequence = ++sequence;
-    if (!transmit(channel, p) || receive(channel, p) != sizeof p ||
+    if (!publish(channel, *currentSlot, 2 * sequence - 1, p) ||
+        receive(channel, *currentSlot, 2 * sequence, p) != Event::Ready ||
         p.sequence != sequence || p.sender != getpid())
         _exit(10);
     if (stopAfterTwo && sequence == 2) _exit(earlyCode);
@@ -62,9 +83,10 @@ void request(Call* call)
     memcpy(reinterpret_cast<void*>(output), &p.data, sizeof p.data);
 }
 
-[[noreturn]] void runClient(int fd, unsigned index)
+[[noreturn]] void runClient(int fd, unsigned index, Slot* slot)
 {
     channel = fd;
+    currentSlot = slot;
     auto* tag = reinterpret_cast<volatile uint64_t*>(tagAddress);
     if (*tag != parentTag) _exit(11);
     *tag = parentTag + index + 1;
@@ -102,12 +124,15 @@ int start(Worker* workers, unsigned index, bool earlyExit)
         close(pair[0]);
         for (unsigned i = 0; i < index; ++i) close(workers[i].channel);
         stopAfterTwo = earlyExit && index == 0;
-        runClient(pair[1], index);
+        runClient(pair[1], index, workers[index].slot);
     }
     const int error = pid < 0 ? errno : 0;
     close(pair[1]);
     if (error) close(pair[0]);
-    else workers[index] = {pair[0], pid};
+    else {
+        workers[index].channel = pair[0];
+        workers[index].pid = pid;
+    }
     return error;
 }
 
@@ -135,7 +160,11 @@ bool finish(const Worker& worker, int expectedExit)
 WorkerResult testWorkers(bool earlyExit)
 {
     WorkerResult result;
+    result.error = idroid::shm::try_init();
+    if (result.error) return result;
+    result.arena = true;
     Worker workers[2];
+    for (auto& w : workers) w.slot = new (idroid::shm::alloc(sizeof(Slot))) Slot{};
     auto* tag = reinterpret_cast<volatile uint64_t*>(tagAddress);
     *tag = parentTag;
     auto* data = reinterpret_cast<void*>(output);
@@ -153,12 +182,12 @@ WorkerResult testWorkers(bool earlyExit)
             if (i == 0 && sawDisconnect) continue;
             Packet p{};
             const auto& worker = workers[i];
-            const auto bytes = receive(worker.channel, p);
-            if (earlyExit && !i && n == 3 && bytes == 0) {
+            const auto event = receive(worker.channel, *worker.slot, 2 * n - 1, p);
+            if (earlyExit && !i && n == 3 && event == Event::Closed) {
                 sawDisconnect = true;
                 continue;
             }
-            if (bytes != sizeof p || p.sender != worker.pid || p.sequence != n ||
+            if (event != Event::Ready || p.sender != worker.pid || p.sequence != n ||
                 p.tag != parentTag + i + 1 || *tag != parentTag || p.data.guard[0] != 0x41 + i) {
                 result.error = EPROTO;
                 break;
@@ -166,7 +195,7 @@ WorkerResult testWorkers(bool earlyExit)
             memcpy(data, &p.data, sizeof p.data);
             serve(&p.call);
             memcpy(&p.data, data, sizeof p.data);
-            if (!transmit(worker.channel, p)) { result.error = EPIPE; break; }
+            if (!publish(worker.channel, *worker.slot, 2 * n, p)) { result.error = EPIPE; break; }
             ++result.replies;
         }
     }
@@ -178,6 +207,17 @@ WorkerResult testWorkers(bool earlyExit)
     result.isolated = ok && !result.error && *tag == parentTag && sawDisconnect == earlyExit;
     memcpy(data, &saved, sizeof saved);
     *tag = 0;
+    for (auto& w : workers) {
+        w.slot->~Slot();
+        idroid::shm::free(w.slot);
+    }
+    auto* check = static_cast<uint8_t*>(idroid::shm::alloc(sizeof(Slot)));
+    result.recycled = check == reinterpret_cast<const uint8_t*>(workers[1].slot);
+    for (size_t i = 0; i < sizeof(Slot); ++i) if (check[i]) result.recycled = false;
+    idroid::shm::free(check);
+    const int released = idroid::shm::release_arena();
+    result.released = released == 0;
+    if (!result.error) result.error = released;
     return result;
 }
 } // namespace orchard

@@ -51,6 +51,9 @@ struct SparseResult {
 SparseResult inspectSparse();
 
 struct WorkerResult {
+    bool arena = false;
+    bool recycled = false;
+    bool released = false;
     unsigned started = 0;
     unsigned replies = 0;
     bool isolated = false;

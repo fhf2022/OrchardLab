@@ -422,9 +422,10 @@ CompactResult inspectCompact()
             data.serviceData && data.serviceGuard;
         if (result.layout) {
             result.workers = testWorkers(false);
-            if (result.workers.isolated) {
+            if (result.workers.isolated && result.workers.released) {
                 const auto recovery = testWorkers(true);
-                result.disconnect = recovery.reaped && recovery.isolated && recovery.replies == 7;
+                result.disconnect = recovery.reaped && recovery.isolated && recovery.replies == 7 &&
+                    recovery.recycled && recovery.released;
             }
         }
         // A large virtual allocation only. No physical pages from this request are touched.

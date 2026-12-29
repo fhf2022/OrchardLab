@@ -14,6 +14,8 @@ const labels: Map<string, string> = new Map<string, string>([
   ['workers', '同时启动两个工作进程'], ['ipc', '交替处理跨进程请求'],
   ['private', '相同地址的数据隔离'], ['reaped', '工作进程正常退出并回收'],
   ['disconnect', '一方提前退出，另一方继续完成'],
+  ['arena', 'iDroid 共享内存预留'], ['recycle', '回收并清零共享内存'],
+  ['unmap', '释放共享区域'],
   ['mapped', '同时预留与数据读回'], ['overlap', '地址冲突保护'],
   ['bsd', 'BSD 时间服务'], ['mach', 'Mach 时基服务'], ['bounds', '越界请求拒绝'],
   ['direct', 'BSD 直接分发'], ['indirect', 'BSD 间接分发'],
@@ -113,7 +115,7 @@ struct Index {
     Column() {
       Scroll() {
         Column({ space: 16 }) {
-          Text('果园实验室     /     P3 · ARM64 直接分发').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+          Text('果园实验室     /     P4 · 多进程通信').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
           Text(this.status).fontSize(27).fontWeight(FontWeight.Bold).fontColor('#103832')
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}`)
             .fontSize(14).fontColor('#536963')

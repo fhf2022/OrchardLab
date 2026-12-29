@@ -109,10 +109,13 @@ void addressSpace(const Report& r)
         r.check("reclaim", compact.released, compact.error, "68 GiB");
         if (compact.layout) {
             const auto& workers = compact.workers;
+            r.check("arena", workers.arena, workers.error, "8 GiB · memfd");
             r.check("workers", workers.started == 2, workers.error, "2 × fork");
             r.check("ipc", workers.replies == 10, workers.error, "10 / 10 · SOCK_SEQPACKET");
             r.check("private", workers.isolated, workers.error, "2 × COW");
             r.check("reaped", workers.reaped, 0, "2 × waitpid");
+            r.check("recycle", workers.recycled, 0, "shm::alloc");
+            r.check("unmap", workers.released, workers.error, "shm::release_arena");
             r.check("disconnect", compact.disconnect, 0, "2 + 5 · EOF");
         }
     }
