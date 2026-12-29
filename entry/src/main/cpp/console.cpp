@@ -35,7 +35,8 @@ Console::~Console()
 
 // Wire format: guest fd 1 and byte count. Only this broker picks the actual
 // channel and address. No inherited stdout, guest pointer or path is used.
-bool Console::receive(int task, Call& call, const Line& line, std::string_view expected)
+bool Console::receive(int task, Call& call, const Line& line, std::string_view expected,
+                      std::string* transcript)
 {
     if (!allowed(call, expected.empty() ? 6 : expected.size()) || channel[1] < 0 || value >= 0)
         return false;
@@ -61,7 +62,11 @@ bool Console::receive(int task, Call& call, const Line& line, std::string_view e
     do { n = read(channel[0], received, sizeof received); } while (n < 0 && errno == EINTR);
     if (n != static_cast<ssize_t>(length) || memcmp(received, line.data, length) ||
         received[n - 1] != '\n') return false;
-    if (!expected.empty()) return std::string_view(received, length) == expected;
+    if (!expected.empty()) {
+        if (!transcript || std::string_view(received, length) != expected) return false;
+        transcript->append(received, length);
+        return true;
+    }
     if (n > 2 && received[0] == '0') return false;
     const auto parsed = std::from_chars(received, received + n - 1, value);
     return parsed.ec == std::errc{} && parsed.ptr == received + n - 1 &&

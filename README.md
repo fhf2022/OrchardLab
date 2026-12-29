@@ -4,6 +4,8 @@
 
 [技术选择与公开项目对比](docs/port.md) · [手机验证记录](docs/phone.md)
 
+**当前可验证的结果**　在 PLR-AL30 真机执行两个随 HAP 签名的 iOS ARM64 程序。进入“加法绘图”可修改两个整数，进入“上游 hello.c”可修改程序名，查看两个进程写出的原始文本。已验证自编绘图库、来宾栈、Mach 消息、BSD 时间与进程服务、标准输出以及原生画面。尚未启动 iOS 固件，也没有通用 IPA 加载功能。
+
 ## P0 · 交叉编译
 
 Windows 上安装 DevEco Studio 和 Git 后，在项目根目录用 PowerShell 7 运行 `./scripts/build-core.ps1`。脚本将上游下载到 `vendor/idroid`，核对 `upstream.lock` 指定的版本，应用 `patches/` 下的兼容修改，在 `out/kernel` 生成供宿主集成用的 ARM64 动态库。SDK 从 DEVECO_HOME 和 DEVECO_SDK_HOME 读取。
@@ -87,5 +89,11 @@ P7.1 检查编译器生成的带返回地址认证的嵌套函数。本机支持
 ## P12 · 运行 iDroid 上游 hello.c
 
 直接编译上游的 [tests/guest/hello.c](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/tests/guest/hello.c)，源码未改。工程提供[最小头文件与 printf](tests/minilib/printf.c)，`getpid` 和 `write` 经上游 BSD 服务处理。手机检测两次独立启动的进程号、argc 和 argv[0]。上游输出里的 libSystem 是固定字符串，实测没有使用苹果系统库。
+
+## P13 · 交互复验
+
+点击“上游 hello.c”，输入 1 至 16 个英文字母、数字、短横线或下划线，再运行。名字只作为程序参数，界面显示进程实际写到管道的内容。切回加法页会恢复已验证的画面。
+
+用 `./scripts/test-phone.ps1 -Runs 5 -WarmRuns 5 -ExerciseUI` 验证冷启动、同进程重测和两页交互。脚本会在每次点击和按键前确认当前前台窗口仍属于本应用。交互用例输入 987、65 和随机的四位程序名，核对实际提交的 1052 画面及两个程序路径，切换后再检查一遍。
 
 研究代码采用 GPL-3.0-or-later。项目不附带 Apple 软件。

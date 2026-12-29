@@ -30,7 +30,8 @@ struct Console {
     int channel[2] = {-1, -1};
     int value = -1;
     bool open();
-    bool receive(int task, Call& call, const Line& line, std::string_view expected = {});
+    bool receive(int task, Call& call, const Line& line, std::string_view expected = {},
+                 std::string* transcript = nullptr);
     bool matches(int expected);
     ~Console();
     Console() = default;

@@ -236,10 +236,9 @@ int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input =
 {
     const char* sum[] = {"/orchard/sum", input ? input->left : launch.inputs[index][0],
                          input ? input->right : launch.inputs[index][1]};
-    const char* hello[] = {index ? "/orchard/hello" : "/usr/local/bin/hello", "test"};
+    const char* hello[] = {launch.hello ? launch.hello->path(index) : nullptr, "test"};
     const char* env[] = {"LANG=C"};
-    const auto path = !launch.hello ? "executable_path=/orchard/sum" :
-        index ? "executable_path=/orchard/hello" : "executable_path=/usr/local/bin/hello";
+    const auto path = launch.hello ? launch.hello->apple[index] : "executable_path=/orchard/sum";
     const unsigned argc = launch.hello ? 1 + index : 3;
     const auto sp = idroid::loader::layout_stack_args(stackHigh - 1024, stackHigh,
         idroid::vm::kGuestLo, path, argc, launch.hello ? hello : sum, 1, env, 0, nullptr);
@@ -482,12 +481,13 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
                 ++result.imports;
             } else if (phase == 5) {
                 // Compare the unmodified upstream format against both real replies.
-                constexpr std::string_view expected[] = {
-                    "hello from iOS libSystem: pid 101, argc 1, argv[0] /usr/local/bin/hello\n",
-                    "hello from iOS libSystem: pid 102, argc 2, argv[0] /orchard/hello\n"
-                };
-                if (!worker.console.receive(ports.endpoints[i].task, p.call, p.line,
-                                            launch.hello ? expected[i] : std::string_view{})) {
+                std::string expected;
+                if (launch.hello) {
+                    expected = "hello from iOS libSystem: pid " + std::to_string(guestPid(i)) +
+                        ", argc " + std::to_string(i + 1) + ", argv[0] " + launch.hello->path(i) + "\n";
+                }
+                if (!worker.console.receive(ports.endpoints[i].task, p.call, p.line, expected,
+                                            launch.hello ? &launch.hello->transcript : nullptr)) {
                     result.error = EIO;
                     break;
                 }

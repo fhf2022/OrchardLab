@@ -418,13 +418,16 @@ static int prepareGuest(GuestLaunch& launch, const char* const (&inputs)[3][2], 
 
 // Run the pinned upstream guest as a second executable, only after all
 // workers for the drawing program are gone. Reuse its main image address.
-static size_t runHello()
+static size_t runHello(const char* name, std::string* transcript)
 {
     const Bytes file(hello_image, reinterpret_cast<uintptr_t>(hello_image_end) -
                                   reinterpret_cast<uintptr_t>(hello_image));
     Image image;
     GuestLaunch launch;
-    launch.hello = true;
+    const auto first = std::string("executable_path=/usr/local/bin/") + name;
+    const auto second = std::string("executable_path=/orchard/") + name;
+    HelloSession session{{first.c_str(), second.c_str()}, {}};
+    launch.hello = &session;
     bool zero = false;
     if (!decode(file, image) || image.count != 4 || image.serviceBytes || loadData(file, image, zero) ||
         !bindHello(file, image.codeOffset, image.codeOffset + image.codeBytes, launch.imports)) return 0;
@@ -435,7 +438,21 @@ static size_t runHello()
     if (r.error || !r.isolated || !r.reaped || !r.released || !r.recycled || !r.processes || !r.unbound ||
         !r.rightsReleased || r.identities != 2 || r.lines != 2 || r.imports != 4 || r.stackCalls != 4 ||
         r.messages != 4 || r.replies != 4 || r.retries != 4) return 0;
+    if (transcript) *transcript = std::move(session.transcript);
     return image.codeBytes;
+}
+
+bool helloReport(const char* name, std::string& text)
+{
+    text.clear();
+    constexpr auto alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    if (!name || !*name || strnlen(name, 17) > 16 || strspn(name, alphabet) != strlen(name)) return false;
+    Reservation image, stackArea;
+    if (image.acquire(plan[0]) || stackArea.acquire(plan[1]) ||
+        mprotect(reinterpret_cast<void*>(stackTop - kPage), kPage, PROT_READ | PROT_WRITE) ||
+        mprotect(reinterpret_cast<void*>(direct::stackLow), direct::stackHigh - direct::stackLow,
+                 PROT_READ | PROT_WRITE)) return false;
+    return runHello(name, &text) && !text.empty();
 }
 
 // One interactive run reserves just the image and stack. The test broker
@@ -547,7 +564,7 @@ CompactResult inspectCompact()
                         stream.messages == stream.replies &&
                         stream.retries == stream.replies && stream.frames == 2 * streamRounds &&
                         stream.lines == stream.frames;
-                    if (result.stream) result.helloBytes = runHello();
+                    if (result.stream) result.helloBytes = runHello("hello", nullptr);
                 }
             }
         }

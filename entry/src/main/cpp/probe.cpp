@@ -161,6 +161,12 @@ void addressSpace(const Report& r)
         }
     }
     if (compact.released) {
+        std::string actual;
+        const bool inputGuard = !orchard::helloReport("", actual) && !orchard::helloReport("ab/c", actual) &&
+            !orchard::helloReport("12345678901234567", actual) && actual.empty();
+        r.check("terminal", inputGuard && orchard::helloReport("AB-1_xy", actual) &&
+            actual.find("/usr/local/bin/AB-1_xy\n") != std::string::npos && actual.ends_with("/orchard/AB-1_xy\n"),
+            0, "2 × argv[0] · 3 invalid");
         r.check("interactive", orchard::runSum("9999", "9999") == 19998 &&
             orchard::runSum("0", "0000") == 0 && orchard::runSum("11111", "0") == -1 &&
             orchard::runSum("2a", "3") == -1 && orchard::runSum("", "4") == -1, 0, "0 · 19998 · 3 invalid");
@@ -264,6 +270,16 @@ extern "C" __attribute__((visibility("default"))) int OrchardSum(
 {
     std::lock_guard lock(addressMutex);
     return orchard::runSum(left, right, frame);
+}
+
+extern "C" __attribute__((visibility("default"))) bool OrchardHello(
+    const char* name, char* out, size_t capacity)
+{
+    std::lock_guard lock(addressMutex);
+    std::string report;
+    if (!out || !orchard::helloReport(name, report) || report.size() >= capacity) return false;
+    memcpy(out, report.c_str(), report.size() + 1);
+    return true;
 }
 
 // In-process diagnostics only. Never start a guest OS or install signal handlers here.

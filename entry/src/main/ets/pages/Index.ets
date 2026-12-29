@@ -30,6 +30,7 @@ const labels: Map<string, string> = new Map<string, string>([
   ['stdout', '标准输出、返回值和画面核对'],
   ['dylib', '绘图库导出与跨镜像调用'],
   ['hello', '上游 hello.c 与自编 printf'],
+  ['terminal', '运行时修改程序名与读取实际输出'],
   ['gueststack', '来宾栈与宿主栈切换'],
   ['processes', '来宾进程号与父进程号'], ['unbound', '退出后清除进程映射'],
   ['ports', '独立任务与跨任务发送权'], ['messages', '同名端口隔离与完整接收'],
@@ -102,6 +103,9 @@ struct Index {
   @State answer: string = '';
   @State sampleNote: string = '';
   @State painted: boolean = false;
+  @State showingHello: boolean = false;
+  @State guestName: string = 'hello';
+  @State transcript: string = '';
   private display: DisplayController = new DisplayController();
 
   aboutToAppear(): void {
@@ -142,9 +146,30 @@ struct Index {
     }
   }
 
+  validName(): boolean {
+    return /^[A-Za-z0-9_-]{1,16}$/.test(this.guestName);
+  }
+
+  async greet(): Promise<void> {
+    if (!this.ready || this.busy || this.computing || !this.validName()) return;
+    this.computing = true;
+    this.transcript = '';
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+      const output: string = await orchard.hello(this.guestName);
+      this.transcript = output.length ? output.trimEnd() : '输出核对失败，请重新检测';
+    } catch (_) {
+      this.transcript = '程序执行出错，请重新检测';
+    } finally {
+      this.computing = false;
+    }
+  }
+
   async check(): Promise<void> {
     if (this.busy || this.computing) return;
     this.busy = true;
+    this.showingHello = false;
+    this.transcript = '';
     this.ready = false;
     this.expanded = false;
     this.rows = [];
@@ -215,6 +240,8 @@ struct Index {
       .layoutWeight(1).height(52).borderRadius(13).backgroundColor('#F6FAF4')
       .enabled(this.ready && !this.computing)
       .onChange((value: string) => {
+        // Recreating the tab can re-emit the current text without an edit.
+        if (value === (first ? this.left : this.right)) return;
         if (first) this.left = value;
         else this.right = value;
         this.answer = '';
@@ -224,13 +251,69 @@ struct Index {
   }
 
   @Builder
+  switcher(hello: boolean) {
+    Button(hello ? '上游 hello.c' : '加法绘图')
+      .id(hello ? 'mode-hello' : 'mode-sum').layoutWeight(1).height(36)
+      .fontSize(15).fontWeight(FontWeight.Medium)
+      .backgroundColor(this.showingHello === hello ? '#F5FAF5' : Color.Transparent)
+      .fontColor(this.showingHello === hello ? '#123D34' : '#CBE7D6')
+      .enabled(!this.computing && !this.busy)
+      .onClick(() => {
+        if (this.showingHello === hello) return;
+        this.getUIContext().getFocusController().clearFocus();
+        this.showingHello = hello;
+        if (hello && !this.transcript.length) this.greet();
+      })
+  }
+
+  @Builder
+  terminal() {
+    Column({ space: 12 }) {
+      Row({ space: 12 }) {
+        Text('程序名').fontSize(15).fontColor('#D4E9DD')
+        TextInput({ text: this.guestName, placeholder: '1 至 16 个字符' })
+          .id('hello-name').maxLength(16).inputFilter('[A-Za-z0-9_-]')
+          .fontSize(17).fontColor('#123D34').backgroundColor('#F6FAF4')
+          .layoutWeight(1).height(42).borderRadius(12).enabled(this.ready && !this.computing)
+          .onChange((value: string) => {
+            if (value === this.guestName) return;
+            this.guestName = value;
+            this.transcript = '';
+          })
+          .onSubmit(() => { this.greet(); })
+      }.width('100%')
+      Text(this.transcript.length ? this.transcript :
+        this.computing ? '正在读取标准输出…' : '可输入字母、数字、短横线和下划线')
+        .id('hello-output').fontFamily('monospace').fontSize(13).lineHeight(20)
+        .fontColor('#D4FF97').backgroundColor('#092C25').width('100%').borderRadius(12)
+        .padding(12).copyOption(CopyOptions.LocalDevice)
+      Text('输出中的 libSystem 是上游原文。本次使用自编 printf。')
+        .fontSize(13).lineHeight(20).fontColor('#D4E9DD')
+      Button(this.computing ? '正在运行…' : '运行 hello.c')
+        .id('hello-run').enabled(this.ready && this.validName() && !this.computing)
+        .onClick(() => { this.greet(); })
+        .backgroundColor('#C6F58F').fontColor('#133D33').height(46).width('100%')
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   sample() {
     Column({ space: 16 }) {
-      Row() {
-        Text('加法样本').fontSize(21).fontWeight(FontWeight.Bold).fontColor('#F5FAF5')
-        Blank()
-        Text('iOS  ·  ARM64').fontSize(13).fontWeight(FontWeight.Medium).fontColor('#BAE8CC')
-      }.width('100%')
+      Row({ space: 4 }) {
+        this.switcher(false)
+        this.switcher(true)
+      }.width('100%').padding(4).borderRadius(24).backgroundColor('#0A2E27')
+      if (this.showingHello) {
+        this.terminal()
+      } else {
+        this.calculator()
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(19).borderRadius(22).backgroundColor('#123D34')
+  }
+
+  @Builder
+  calculator() {
+    Column({ space: 16 }) {
       Row({ space: 8 }) {
         this.operand(true)
         Text('+').fontSize(22).fontColor('#D1EEE0')
@@ -251,7 +334,7 @@ struct Index {
         .id('guest-run').enabled(this.ready && this.valid() && !this.computing)
         .onClick(() => { this.evaluate(); })
         .backgroundColor('#C6F58F').fontColor('#133D33').height(46).width('100%')
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(19).borderRadius(22).backgroundColor('#123D34')
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   build() {
@@ -261,7 +344,7 @@ struct Index {
           Row() {
             Text('果园实验室').fontColor('#133D33').fontSize(26).fontWeight(FontWeight.Bold)
             Blank()
-            Text('P12').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+            Text('P13').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
           }.width('100%')
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}  ·  原生 HAP`)
             .fontSize(14).fontColor('#536963')
@@ -293,7 +376,7 @@ struct Index {
             }
           }.width('100%').alignItems(HorizontalAlign.Start).backgroundColor(Color.White)
             .borderRadius(20).padding({ left: 18, right: 18, top: 18, bottom: 10 })
-          Text('仅运行随调试包签名的自编程序。未启动完整 iOS，也未加载第三方 IPA。')
+          Text('只执行随 HAP 签名的 iOS ARM64 样本。尚未启动完整 iOS 或加载第三方 IPA。')
             .fontSize(13).lineHeight(21).fontColor('#536963')
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 22, bottom: 16 })
       }.layoutWeight(1).scrollBar(BarState.Off)

@@ -19,7 +19,7 @@ try {
         if (!$item.Length) { throw "Missing $name" }
         $proc = [Diagnostics.Process]::new()
         $proc.StartInfo.FileName = "$NativeSdk\llvm\bin\llvm-readelf.exe"
-        $proc.StartInfo.Arguments = '--wide --file-header --dynamic --dyn-syms -'
+        $proc.StartInfo.Arguments = '--wide --file-header --program-headers --dynamic --dyn-syms -'
         $proc.StartInfo.UseShellExecute = $false
         $proc.StartInfo.RedirectStandardInput = $true
         $proc.StartInfo.RedirectStandardOutput = $true
@@ -34,13 +34,24 @@ try {
             $elf = $result.GetAwaiter().GetResult()
             if ($proc.ExitCode -or $elf -notmatch 'Machine:\s+AArch64' -or $elf -notmatch 'Type:\s+DYN' -or
                 $elf -match 'TEXTREL|libandroid\.so|liblog\.so|libart\.so') { throw "ELF check failed: $name" }
+            $segments = [regex]::Matches($elf, '(?im)^\s*LOAD(?:\s+0x[0-9a-f]+){5}\s+([RWE ]+)\s+0x')
+            if (!$segments.Count -or $elf -notmatch '(?m)^\s*GNU_STACK\s+.*\sRW\s+0x') {
+                throw "Missing program headers or non-executable stack: $name"
+            }
+            foreach ($segment in $segments) {
+                $flags = $segment.Groups[1].Value
+                if ($flags.Contains('W') -and $flags.Contains('E')) { throw "Writable executable segment: $name" }
+            }
             if ($name -eq 'libikernel.so') {
-                foreach ($symbol in @('OrchardProbe','OrchardHostCheck','OrchardSum')) {
+                foreach ($symbol in @('OrchardProbe','OrchardHostCheck','OrchardSum','OrchardHello')) {
                     if ($elf -notmatch "GLOBAL\s+DEFAULT\s+\d+\s+$symbol\b") { throw "Missing export: $symbol" }
                 }
             }
-            if ($name -eq 'liborchard.so' -and $elf -notmatch 'UND\s+OH_Ability_StartNativeChildProcess\b') {
-                throw 'Native Child Process binding is missing'
+            if ($name -eq 'liborchard.so') {
+                foreach ($symbol in @('OH_Ability_StartNativeChildProcess','OH_NativeBuffer_Map',
+                    'OH_NativeBuffer_Unmap','OH_NativeWindow_NativeWindowFlushBuffer')) {
+                    if ($elf -notmatch "UND\s+$symbol\b") { throw "Missing native import: $symbol" }
+                }
             }
         } finally { $source.Dispose(); $proc.Dispose() }
         Write-Output "$name ARM64, $($item.Length) bytes"

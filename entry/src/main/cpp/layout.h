@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
 
 extern "C" int orchard_guest_main(int, const char* const*, const char* const*, const char* const*);
 struct GuestFrame;
@@ -88,13 +89,18 @@ inline constexpr unsigned helloImports = 2;
 // Five brokered calls, one framebuffer and one drawing library import per entry.
 inline constexpr unsigned brokerCalls = importCount - 2;
 inline constexpr unsigned streamRounds = 16;
+struct HelloSession {
+    const char* apple[2];
+    std::string transcript;
+    const char* path(unsigned i) const { return apple[i] + sizeof("executable_path=") - 1; }
+};
 struct GuestLaunch {
     const char* inputs[3][2]{};
     size_t codeBytes = 0;
     size_t libraryBytes = 0;
     GuestImport imports[importCount]{};
     bool interactive = false;
-    bool hello = false;
+    HelloSession* hello = nullptr;
     unsigned rounds = 1;
 };
 bool bindHello(std::span<const uint8_t> file, uint64_t codeStart, uint64_t codeEnd,
@@ -103,6 +109,7 @@ size_t verifyDrawingLibrary(std::span<const uint8_t> file, bool testErrors);
 bool bindImports(std::span<const uint8_t> file, uint64_t codeEnd, GuestImport (&imports)[importCount]);
 bool testImportErrors(std::span<const uint8_t> file, uint64_t codeEnd);
 WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* frame = nullptr);
+bool helloReport(const char* name, std::string& text);
 int runSum(const char* left, const char* right, GuestFrame* frame = nullptr);
 
 struct CompactResult {

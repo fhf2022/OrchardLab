@@ -2,6 +2,7 @@
 param(
     [string]$Target,
     [switch]$RequireOriginal,
+    [switch]$ExerciseUI,
     [ValidateRange(0,20)][int]$WarmRuns = 0,
     [ValidateRange(1,20)][int]$Runs = 1,
     [string]$HapPath = "$PSScriptRoot\..\entry\build\default\outputs\default\entry-default-signed.hap"
@@ -39,12 +40,14 @@ function Get-OrchardWindow {
   if(!($window -match "^Focus window:\s+$wid\s*$")){throw 'Phone in use'}
   return @{Win=$wid;Process=$orchard.Matches[0].Groups[1].Value}
 }
-function Get-OrchardButton($wid) {
+function Get-OrchardPoint($wid, [string]$Id = '') {
   $inspector=Invoke-Phone @('shell',"hidumper -s WindowManagerService -a '-w $wid -inspector'")
-  $line=($inspector|Select-String '^\s*text: 重新检测\s*$'|Select-Object -Last 1).LineNumber
-  if (!$line){ throw 'Check button unavailable' }
-  $info=$inspector[($line-4)..($line+11)]
-  if(!($info -match 'Button childSize') -or !($info -match 'clickable: 1') -or !($info -match 'visible: 1')) {throw 'Button not visible'}
+  $pattern = if ($Id) { '^\s*compid: ' + [regex]::Escape($Id) + '\s*$' } else { '^\s*text: 重新检测\s*$' }
+  $line=($inspector|Select-String $pattern|Select-Object -Last 1).LineNumber
+  if (!$line){ throw "OrchardLab control unavailable: $Id" }
+  $info = if ($Id) { $inspector[($line-3)..($line+12)] } else { $inspector[($line-4)..($line+11)] }
+  if (!($info -match 'visible: 1')) {throw 'Control not visible'}
+  if (!$Id -and (!($info -match 'Button childSize') -or !($info -match 'clickable: 1'))) {throw 'Button unavailable'}
   $rect=@{}
   foreach($l in $info) { if($l -match '^\s*(top|left|width|height):\s*([0-9.]+)'){$rect[$Matches[1]]=[double]$Matches[2]} }
   if($rect.Count -ne 4 -or !$rect.width -or !$rect.height){throw 'No bounds'}
@@ -56,7 +59,7 @@ function Get-OrchardFrame {
     $logs | Where-Object { $_ -match 'cn\.fhf\.orchardlab/OrchardFrame:.*BGRA 272x96 verified and submitted' } |
         Select-Object -Last 1
 }
-function Assert-NewFrame($PreviousFrame, $WarmWindow) {
+function Assert-NewFrame($PreviousFrame, $WarmWindow, [int]$Expected = 42) {
     $deadline = [datetime]::UtcNow.AddSeconds(6)
     do {
         $frame = Get-OrchardFrame
@@ -67,7 +70,7 @@ function Assert-NewFrame($PreviousFrame, $WarmWindow) {
             }
             $ui = Invoke-Phone @('shell',"hidumper -s WindowManagerService -a '-w $($app.Win) -inspector'")
             if ($frame -match "\s+$($app.Process)\s+\d+\s+I\s+" -and
-                ($ui -match '双进程画面一致') -and ($ui -match '^\s*accessibilityText: 42\s*$')) { return }
+                ($ui -match '双进程画面一致') -and ($ui -match "^\s*accessibilityText: $Expected\s*$")) { return }
         }
         Start-Sleep -Milliseconds 240
     } while ([datetime]::UtcNow -lt $deadline)
@@ -77,7 +80,7 @@ function Invoke-OrchardCheck($WarmWindow) {
     $previousFrame = Get-OrchardFrame
     $previous = @(Get-OrchardLines | Where-Object { $_ -match '^info\|start\|' })
     if ($WarmWindow) {
-        $xy = Get-OrchardButton $WarmWindow.Win
+        $xy = Get-OrchardPoint $WarmWindow.Win
         $focused = Get-OrchardWindow
         if ($focused.Win -ne $WarmWindow.Win -or $focused.Process -ne $WarmWindow.Process) {
             throw 'Foreground window changed before retest'
@@ -96,9 +99,9 @@ function Invoke-OrchardCheck($WarmWindow) {
         for ($i = 0; $i -lt $lines.Count; ++$i) {
             if ($lines[$i] -match '^info\|start\|') {
                 $first = -1
-                if ($lines[$i] -match '^info\|start\|P12-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
+                if ($lines[$i] -match '^info\|start\|P13-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
             }
-            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P12') {
+            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P13') {
                 $report = $lines[$first..$i]
                 if (!($report -match '^fail\|' | Where-Object { $_ -notin $controls })) {
                     Assert-NewFrame $previousFrame $WarmWindow
@@ -115,7 +118,7 @@ $checks = @('page','abi','atomics','self','macho','invalid','mapped','overlap',
     'exclude','allocate','release','compact','replay','large','reclaim','samecode','native',
     'kernelargs','stacklimits','client','gateway','reply','guard','fork','workers','ipc','private','reaped',
     'disconnect','arena','recycle','unmap','ports','messages','rights','retry','guest','launch','badarg','imports',
-    'binding','bindguard','interactive','frames','surfaces','seeds','retired','handoff','stream','authreturn','processes','unbound','gueststack','stdout','dylib','hello')
+    'binding','bindguard','interactive','frames','surfaces','seeds','retired','handoff','stream','authreturn','processes','unbound','gueststack','stdout','dylib','hello','terminal')
 $controls = @('fail|child|NCP=16010004','fail|address|errno=17')
 if ($RequireOriginal) {
     $checks += @('child','address','transport')
@@ -158,4 +161,63 @@ if ($WarmRuns) {
         }
         Save-OrchardRun $report "Warm $run/$WarmRuns"
     }
+}
+
+if ($ExerciseUI) {
+    $window = Get-OrchardWindow
+    function Invoke-AppInput([string]$Action) {
+        $focused = Get-OrchardWindow
+        if ($focused.Win -ne $window.Win -or $focused.Process -ne $window.Process) {
+            throw 'OrchardLab lost focus, cancelling input'
+        }
+        Invoke-Phone @('shell',"uitest uiInput $Action") | Out-Null
+    }
+    function Invoke-AppTap([string]$Id) {
+        $point = Get-OrchardPoint $window.Win $Id
+        Invoke-AppInput "click $point"
+        Start-Sleep -Milliseconds 360
+    }
+    function Set-AppDigits([string]$Id, [string]$Digits) {
+        if ($Digits -notmatch '^[0-9]{1,4}$') {throw 'Expected digits'}
+        Invoke-AppTap $Id
+        Invoke-AppInput 'keyEvent 2072 2017'
+        foreach ($digit in $Digits.ToCharArray()) { Invoke-AppInput "keyEvent 200$digit" }
+        $view = Invoke-Phone @('shell',"hidumper -s WindowManagerService -a '-w $($window.Win) -inspector'")
+        $line = ($view | Select-String "^\s*compid: $Id\s*$" | Select-Object -First 1).LineNumber
+        if (!$line -or !($view[($line-3)..($line+12)] -match "^\s*text: $Digits\s*$")) {
+            throw "Digit entry failed: $Id"
+        }
+    }
+    function Assert-HelloLines([string]$Name) {
+        $deadline = [datetime]::UtcNow.AddSeconds(5)
+        do {
+            $view = Invoke-Phone @('shell',"hidumper -s WindowManagerService -a '-w $($window.Win) -inspector'")
+            $screen = $view -join "`n"
+            if ($screen.Contains("pid 101, argc 1, argv[0] /usr/local/bin/$Name") -and
+                $screen.Contains("pid 102, argc 2, argv[0] /orchard/$Name")) { return }
+            Start-Sleep -Milliseconds 200
+        } while ([datetime]::UtcNow -lt $deadline)
+        throw 'Expected both guest stdout lines on screen'
+    }
+    Set-AppDigits 'operand-left' '987'
+    Set-AppDigits 'operand-right' '65'
+    $before = Get-OrchardFrame
+    Invoke-AppTap 'guest-run'
+    Assert-NewFrame $before $window 1052
+    Invoke-AppTap 'mode-hello'
+    Assert-HelloLines 'hello'
+    $name = [string](Get-Random -Minimum 1000 -Maximum 10000)
+    Set-AppDigits 'hello-name' $name
+    Invoke-AppTap 'hello-run'
+    Assert-HelloLines $name
+    for ($pass = 1; $pass -le 2; $pass++) {
+        $before = Get-OrchardFrame
+        Invoke-AppTap 'mode-sum'
+        Assert-NewFrame $before $window 1052
+        if ($pass -eq 1) {
+            Invoke-AppTap 'mode-hello'
+            Assert-HelloLines $name
+        }
+    }
+    Write-Output 'UI passed · 987 + 65 = 1052 · 2 stdout lines · both tabs restored'
 }

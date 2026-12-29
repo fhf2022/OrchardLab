@@ -2,6 +2,7 @@
 #include <AbilityKit/native_child_process.h>
 #include "display.h"
 #include <charconv>
+#include <cstring>
 #include <hilog/log.h>
 #include <napi/native_api.h>
 #include <dlfcn.h>
@@ -20,7 +21,8 @@ std::unique_ptr<GuestFrame> latest;
 struct Job {
     napi_async_work work{};
     napi_deferred deferred{};
-    bool interactive = false;
+    enum class Kind { Check, Sum, Hello } kind = Kind::Check;
+    char guestName[17]{};
     std::unique_ptr<GuestFrame> frame;
     char operands[2][5]{};
     int result = -2;
@@ -52,7 +54,15 @@ void inspectLocal(Job& job)
 void execute(napi_env, void* opaque)
 {
     auto& job = *static_cast<Job*>(opaque);
-    if (job.interactive) {
+    if (job.kind == Job::Kind::Hello) {
+        using Hello = bool (*)(const char*, char*, size_t);
+        auto* library = core();
+        auto run = library ? reinterpret_cast<Hello>(dlsym(library, "OrchardHello")) : nullptr;
+        char transcript[193]{};
+        if (run && run(job.guestName, transcript, sizeof transcript)) job.output = transcript;
+        return;
+    }
+    if (job.kind == Job::Kind::Sum) {
         using Sum = int (*)(const char*, const char*, GuestFrame*);
         auto* library = core();
         auto sum = library ? reinterpret_cast<Sum>(dlsym(library, "OrchardSum")) : nullptr;
@@ -62,7 +72,7 @@ void execute(napi_env, void* opaque)
         }
         return;
     }
-    job.add("info|start|P12-" + std::to_string(Clock::now().time_since_epoch().count()));
+    job.add("info|start|P13-" + std::to_string(Clock::now().time_since_epoch().count()));
     using CheckSupport = bool (*)();
     auto supported = reinterpret_cast<CheckSupport>(dlsym(RTLD_DEFAULT, "OH_Ability_IsNativeChildProcessSupported"));
     if (supported) job.add(supported() ? "info|support|true" : "info|support|false");
@@ -116,13 +126,16 @@ void finish(napi_env env, napi_status status, void* opaque)
 {
     std::unique_ptr<Job> job(static_cast<Job*>(opaque));
     napi_value result{};
-    if (job->interactive) {
+    if (job->kind == Job::Kind::Hello) {
+        if (status != napi_ok) job->output.clear();
+        napi_create_string_utf8(env, job->output.c_str(), job->output.size(), &result);
+    } else if (job->kind == Job::Kind::Sum) {
         if (status == napi_ok && job->result >= 0) latest = std::move(job->frame);
         else latest.reset();
         napi_create_int32(env, status == napi_ok ? job->result : -2, &result);
     } else {
         if (status != napi_ok) job->add("fail|worker|cancelled");
-        job->add("info|end|P12");
+        job->add("info|end|P13");
         napi_create_string_utf8(env, job->output.c_str(), job->output.size(), &result);
     }
     napi_resolve_deferred(env, job->deferred, result);
@@ -152,7 +165,7 @@ napi_value run(napi_env env, napi_callback_info)
 napi_value sum(napi_env env, napi_callback_info info)
 {
     auto job = std::make_unique<Job>();
-    job->interactive = true;
+    job->kind = Job::Kind::Sum;
     napi_value args[2]{};
     size_t count = 2;
     bool valid = napi_get_cb_info(env, info, &count, args, nullptr, nullptr) == napi_ok && count == 2;
@@ -168,6 +181,23 @@ napi_value sum(napi_env env, napi_callback_info info)
     }
     if (!valid) {
         napi_throw_type_error(env, nullptr, "Expected two decimal strings of one to four digits");
+        return nullptr;
+    }
+    return queueJob(env, std::move(job));
+}
+
+napi_value hello(napi_env env, napi_callback_info info)
+{
+    auto job = std::make_unique<Job>();
+    job->kind = Job::Kind::Hello;
+    napi_value input{};
+    size_t count = 1, length = 0, copied = 0;
+    if (napi_get_cb_info(env, info, &count, &input, nullptr, nullptr) != napi_ok || count != 1 ||
+        napi_get_value_string_utf8(env, input, nullptr, 0, &length) != napi_ok ||
+        !length || length >= sizeof job->guestName ||
+        napi_get_value_string_utf8(env, input, job->guestName, sizeof job->guestName, &copied) != napi_ok ||
+        copied != length || strlen(job->guestName) != length) {
+        napi_throw_type_error(env, nullptr, "Expected a program name of 1 to 16 bytes");
         return nullptr;
     }
     return queueJob(env, std::move(job));
@@ -204,6 +234,7 @@ napi_value init(napi_env env, napi_value exports)
 {
     napi_property_descriptor methods[] = {
         {"run", nullptr, run, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"hello", nullptr, hello, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"sum", nullptr, sum, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"present", nullptr, present, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"release", nullptr, release, nullptr, nullptr, nullptr, napi_default, nullptr}
