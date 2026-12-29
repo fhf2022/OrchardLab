@@ -1,0 +1,102 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f510f40..73ee95c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -14,7 +14,7 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtt
+ # Atomic operations must not call host runtime dispatch helpers either.
+ set_source_files_properties(kernel/avc.cpp PROPERTIES COMPILE_OPTIONS "-ffixed-x18;-mno-outline-atomics")
+ 
+-add_executable(ikernel
++add_library(ikernel SHARED
+   kernel/main.cpp
+   kernel/avc.cpp
+   kernel/log.cpp
+@@ -74,4 +74,6 @@ add_executable(ikernel
+   kernel/kevent.cpp
+ )
+ target_include_directories(ikernel PRIVATE kernel)
+-target_link_options(ikernel PRIVATE -static)
++file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/exports.map" "{ global: main; local: *; };
++")
++target_link_options(ikernel PRIVATE -Wl,--no-undefined "-Wl,--version-script=${CMAKE_CURRENT_BINARY_DIR}/exports.map")
+diff --git a/kernel/bsd.cpp b/kernel/bsd.cpp
+index fbdb150..54311cb 100644
+--- a/kernel/bsd.cpp
++++ b/kernel/bsd.cpp
+@@ -4182,8 +4182,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+     case B_lseek: {
+       // Darwin unistd.h assigns SEEK_HOLE and SEEK_DATA in the opposite order to Linux.
+       int whence = static_cast<int>(a[2]);
+-      if (whence == 3) whence = SEEK_HOLE;
+-      else if (whence == 4) whence = SEEK_DATA;
++      if (whence == 3) whence = 4;
++      else if (whence == 4) whence = 3;
+       const int fd = static_cast<int>(a[0]);
+       const off_t off = static_cast<off_t>(a[1]);
+       char dev_dir[path::kMax];
+diff --git a/kernel/bsd_net.cpp b/kernel/bsd_net.cpp
+index 6391881..ca8cd75 100644
+--- a/kernel/bsd_net.cpp
++++ b/kernel/bsd_net.cpp
+@@ -9,6 +9,7 @@
+ #include <dirent.h>
+ #include <fcntl.h>
+ #include <ifaddrs.h>
++#include <time.h>
+ #include <linux/errqueue.h>
+ #include <linux/filter.h>
+ #include <linux/tcp.h>
+diff --git a/kernel/darwin.cpp b/kernel/darwin.cpp
+index 5e87461..f4f95ca 100644
+--- a/kernel/darwin.cpp
++++ b/kernel/darwin.cpp
+@@ -112,8 +112,8 @@ int32_t dev_from_linux(uint64_t dev) {
+ void rusage_from_linux(const struct ::rusage& in, void* out) {
+   struct ::rusage r = in;
+   r.ru_maxrss *= 1024;
+-  static_assert(sizeof r == 144, "Darwin's struct rusage is 144 bytes");
+-  memcpy(out, &r, sizeof r);
++  static_assert(__builtin_offsetof(struct ::rusage, ru_nivcsw) + sizeof(r.ru_nivcsw) == 144, "Darwin's struct rusage is 144 bytes");
++  memcpy(out, &r, 144);
+ }
+ 
+ void stat_from_linux(const struct ::stat& s, stat64_* o) {
+diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
+index bd59fe6..330a5a5 100644
+--- a/kernel/iokit.cpp
++++ b/kernel/iokit.cpp
+@@ -162,6 +162,8 @@ struct Value {
+ };
+ 
+ struct DictEntry {
++  DictEntry() = default;
++  DictEntry(std::string k, Value v) : first(std::move(k)), second(std::move(v)) {}
+   std::string first;
+   Value second;
+ };
+diff --git a/kernel/isa_compat.cpp b/kernel/isa_compat.cpp
+index 5d2f543..c7ffd84 100644
+--- a/kernel/isa_compat.cpp
++++ b/kernel/isa_compat.cpp
+@@ -2,7 +2,7 @@
+ 
+ #include "isa_compat.h"
+ 
+-#include <asm/sigcontext.h>
++#include <signal.h>
+ #include <sys/auxv.h>
+ #include <sys/random.h>
+ #include <sys/uio.h>
+diff --git a/kernel/signals.cpp b/kernel/signals.cpp
+index b3f3244..361c116 100644
+--- a/kernel/signals.cpp
++++ b/kernel/signals.cpp
+@@ -2,7 +2,7 @@
+ 
+ #include "signals.h"
+ 
+-#include <asm/sigcontext.h>
++#include <signal.h>
+ #include <climits>
+ #include <cstdio>
+ #include <cstdint>
