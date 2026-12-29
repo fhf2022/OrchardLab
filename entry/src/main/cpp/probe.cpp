@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "darwin.h"
 #include "layout.h"
+#include "runtime/diagnostics.h"
 #include "vm.h"
 #include <AbilityKit/native_child_process.h>
 #include <asm/hwcap.h>
@@ -161,6 +162,7 @@ void addressSpace(const Report& r)
         }
     }
     if (compact.released) {
+        for (const auto& line : orchard::runtime::inspect()) r.sendLine(line);
         std::string actual;
         const bool inputGuard = !orchard::helloReport("", actual) && !orchard::helloReport("ab/c", actual) &&
             !orchard::helloReport("12345678901234567", actual) && actual.empty();

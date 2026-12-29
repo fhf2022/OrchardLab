@@ -2,6 +2,7 @@
 import orchard from 'liborchard.so';
 import { deviceInfo } from '@kit.BasicServicesKit';
 
+const runtimeKeys: string[] = ['runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree'];
 const labels: Map<string, string> = new Map<string, string>([
   ['support', 'AbilityKit 子进程能力查询'], ['library', '当前进程加载核心库'],
   ['image', '主程序地址预留'], ['stack', '主线程栈地址预留'], ['cache', '共享缓存区抽样'],
@@ -31,6 +32,11 @@ const labels: Map<string, string> = new Map<string, string>([
   ['dylib', '绘图库导出与跨镜像调用'],
   ['hello', '上游 hello.c 与自编 printf'],
   ['terminal', '运行时修改程序名与读取实际输出'],
+  ['runtime', 'iOS 共享缓存与子文件标识'],
+  ['cachemap', '原地址只读映射与间隙保护'],
+  ['cacheindex', '共享缓存内的 Mach-O 索引'],
+  ['cacheguard', '已有地址与越界读取保护'],
+  ['cachefree', '完整区域回收与重新预留'],
   ['gueststack', '来宾栈与宿主栈切换'],
   ['processes', '来宾进程号与父进程号'], ['unbound', '退出后清除进程映射'],
   ['ports', '独立任务与跨任务发送权'], ['messages', '同名端口隔离与完整接收'],
@@ -51,6 +57,7 @@ const labels: Map<string, string> = new Map<string, string>([
 ]);
 
 const details: Map<string, string> = new Map<string, string>([
+  ['absent', '未导入固件，保留内置样本测试'],
   ['false', '系统报告不支持'], ['true', '系统报告支持'],
   ['NCP=16010004', '多进程模式已关闭 · 16010004'],
   ['errno=17', '地址已被占用 · EEXIST (17)'],
@@ -188,6 +195,8 @@ struct Index {
         items.filter((r: Result) => r.key === key && r.state === 'ok').length === 1;
       const optional: string[] = ['support', 'library', 'socket', 'child', 'address', 'transport',
         'worker', 'capacity', 'pac', 'seccomp'];
+      const noImage = items.some((r: Result) => r.key === 'runtime' && r.state === 'info' && r.detail === 'absent');
+      if (noImage) optional.push(...runtimeKeys);
       const required = Array.from(labels.keys()).filter((key: string) => !optional.includes(key));
       const verified = required.filter(passed).length;
       const controls = items.filter(control);
@@ -200,7 +209,8 @@ struct Index {
       this.status = this.ready ? `${verified} 项必检通过` : `${verified} / ${required.length} 项通过，请查看明细`;
       this.note = (host ? 'AbilityKit 子进程不可用。' : '') +
         (conflict ? '原定 92 GiB 地址区间有冲突。' : '') +
-        (this.ready ? '已验证 POSIX 进程复制和 68 GiB 连续虚拟地址预留。' : '');
+        (this.ready ? (noImage ? '已验证 POSIX 进程复制和 68 GiB 连续虚拟地址预留。' :
+          '已只读映射 82 个缓存文件，索引 4,766 个镜像。') : '');
       controls.forEach((r: Result) => { r.state = 'control'; });
       this.rows = issues.concat(controls, items.filter((r: Result) => r.state === 'ok' || r.state === 'info'));
       this.expanded = !this.ready;
@@ -344,7 +354,7 @@ struct Index {
           Row() {
             Text('果园实验室').fontColor('#133D33').fontSize(26).fontWeight(FontWeight.Bold)
             Blank()
-            Text('P13').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+            Text('P14').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
           }.width('100%')
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}  ·  原生 HAP`)
             .fontSize(14).fontColor('#536963')

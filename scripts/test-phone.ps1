@@ -2,6 +2,7 @@
 param(
     [string]$Target,
     [switch]$RequireOriginal,
+    [switch]$RequireRuntime,
     [switch]$ExerciseUI,
     [ValidateRange(0,20)][int]$WarmRuns = 0,
     [ValidateRange(1,20)][int]$Runs = 1,
@@ -99,9 +100,9 @@ function Invoke-OrchardCheck($WarmWindow) {
         for ($i = 0; $i -lt $lines.Count; ++$i) {
             if ($lines[$i] -match '^info\|start\|') {
                 $first = -1
-                if ($lines[$i] -match '^info\|start\|P13-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
+                if ($lines[$i] -match '^info\|start\|P14-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
             }
-            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P13') {
+            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P14') {
                 $report = $lines[$first..$i]
                 if (!($report -match '^fail\|' | Where-Object { $_ -notin $controls })) {
                     Assert-NewFrame $previousFrame $WarmWindow
@@ -119,6 +120,7 @@ $checks = @('page','abi','atomics','self','macho','invalid','mapped','overlap',
     'kernelargs','stacklimits','client','gateway','reply','guard','fork','workers','ipc','private','reaped',
     'disconnect','arena','recycle','unmap','ports','messages','rights','retry','guest','launch','badarg','imports',
     'binding','bindguard','interactive','frames','surfaces','seeds','retired','handoff','stream','authreturn','processes','unbound','gueststack','stdout','dylib','hello','terminal')
+$runtimeChecks = @('runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree')
 $controls = @('fail|child|NCP=16010004','fail|address|errno=17')
 if ($RequireOriginal) {
     $checks += @('child','address','transport')
@@ -128,7 +130,9 @@ function Assert-OrchardReport([string[]]$Report) {
     foreach ($failure in ($Report -match '^fail\|')) {
         if ($failure -notin $controls) { throw "Probe failed: $failure" }
     }
-    foreach ($key in $checks) {
+    $mandatory = $checks
+    if ($RequireRuntime -or $Report -notcontains 'info|runtime|absent') { $mandatory += $runtimeChecks }
+    foreach ($key in $mandatory) {
         if (@($Report -match "^ok\|$key\|").Count -ne 1) { throw "Missing or duplicate check: $key" }
     }
     foreach ($key in @('child', 'address')) {
@@ -144,7 +148,9 @@ function Save-OrchardRun($Report, $Name) {
     $Report | Set-Content -Encoding utf8 -LiteralPath "$ProjectRoot\out\logs\phone.txt"
     Assert-OrchardReport $Report
     $limits = @($Report -match '^fail\|') -join ', '
-    Write-Output "$Name · $($Report[0]) · $($checks.Count) required checks + native frame passed · $limits"
+    $count = $checks.Count
+    if ($Report -notcontains 'info|runtime|absent') { $count += $runtimeChecks.Count }
+    Write-Output "$Name · $($Report[0]) · $count required checks + native frame passed · $limits"
 }
 for ($run = 1; $run -le $Runs; ++$run) {
     $report = @(Invoke-OrchardCheck)
