@@ -2,6 +2,7 @@
 #include "direct.h"
 #include "commpage.h"
 #include "shm.h"
+#include "ipc.h"
 #include <atomic>
 #include <cerrno>
 #include <cstring>
@@ -163,6 +164,9 @@ WorkerResult testWorkers(bool earlyExit)
     result.error = idroid::shm::try_init();
     if (result.error) return result;
     result.arena = true;
+    ReplyPorts ports;
+    result.ports = ports.open();
+    if (!result.ports) result.error = EPROTO;
     Worker workers[2];
     for (auto& w : workers) w.slot = new (idroid::shm::alloc(sizeof(Slot))) Slot{};
     auto* tag = reinterpret_cast<volatile uint64_t*>(tagAddress);
@@ -170,7 +174,7 @@ WorkerResult testWorkers(bool earlyExit)
     auto* data = reinterpret_cast<void*>(output);
     Reply saved{};
     memcpy(&saved, data, sizeof saved);
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned i = 0; i < 2 && !result.error; ++i) {
         result.error = start(workers, i, earlyExit);
         if (result.error) break;
         ++result.started;
@@ -195,6 +199,8 @@ WorkerResult testWorkers(bool earlyExit)
             memcpy(data, &p.data, sizeof p.data);
             serve(&p.call);
             memcpy(&p.data, data, sizeof p.data);
+            if (!ports.deliver(i, n, p.call, p.data)) { result.error = EPROTO; break; }
+            ++result.messages;
             if (!publish(worker.channel, *worker.slot, 2 * n, p)) { result.error = EPIPE; break; }
             ++result.replies;
         }
@@ -204,6 +210,7 @@ WorkerResult testWorkers(bool earlyExit)
         if (!finish(workers[i], earlyExit && !i ? earlyCode : 0)) ok = false;
     }
     result.reaped = ok;
+    result.rightsReleased = ports.close();
     result.isolated = ok && !result.error && *tag == parentTag && sawDisconnect == earlyExit;
     memcpy(data, &saved, sizeof saved);
     *tag = 0;
@@ -215,7 +222,7 @@ WorkerResult testWorkers(bool earlyExit)
     result.recycled = check == reinterpret_cast<const uint8_t*>(workers[1].slot);
     for (size_t i = 0; i < sizeof(Slot); ++i) if (check[i]) result.recycled = false;
     idroid::shm::free(check);
-    const int released = idroid::shm::release_arena();
+    const int released = idroid::ipc::detach_single_task() ? idroid::shm::release_arena() : EBUSY;
     result.released = released == 0;
     if (!result.error) result.error = released;
     return result;

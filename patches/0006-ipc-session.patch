@@ -1,0 +1,33 @@
+diff --git a/kernel/ipc.cpp b/kernel/ipc.cpp
+index cc15689..8e3c0d9 100644
+--- a/kernel/ipc.cpp
++++ b/kernel/ipc.cpp
+@@ -2586,6 +2586,15 @@ void init(int32_t pid) {
+   g_task = new_task(pid);
+ }
+ 
++bool detach_single_task() {
++  if (!g || g->task_hi != 1 || g_task != 0 || g_timer_started || g_watch_started) return false;
++  g_task = -1;
++  g_names_all = nullptr;
++  g_rev_all = nullptr;
++  g = nullptr;
++  return true;
++}
++
+ int current_task() { return g_task; }
+ 
+ int watch_fileports() { return start_watch() ? g_task : -1; }
+diff --git a/kernel/ipc.h b/kernel/ipc.h
+index c5bf0b8..d52b86d 100644
+--- a/kernel/ipc.h
++++ b/kernel/ipc.h
+@@ -29,6 +29,8 @@ bool port_space_basic_info(int t, uint32_t& table_size, uint32_t& inuse);
+ 
+ // Creates the shared IPC tables (in the shared arena) and the first task.
+ void init(int32_t pid);
++// Forget a transient one-task IPC space before its entire backing arena is released.
++bool detach_single_task();
+ int current_task();
+ // Subscribe the current task to remote fileport releases. Returns its slot or -1.
+ int watch_fileports();

@@ -110,6 +110,9 @@ void addressSpace(const Report& r)
         if (compact.layout) {
             const auto& workers = compact.workers;
             r.check("arena", workers.arena, workers.error, "8 GiB · memfd");
+            r.check("ports", workers.ports, workers.error, "2 × Mach port");
+            r.check("messages", workers.messages == 10, workers.error, "10 / 10 · Mach IPC");
+            r.check("rights", workers.rightsReleased, 0, "MACH_RCV_INVALID_NAME");
             r.check("workers", workers.started == 2, workers.error, "2 × fork");
             r.check("ipc", workers.replies == 10, workers.error, "10 / 10 · SOCK_SEQPACKET");
             r.check("private", workers.isolated, workers.error, "2 × COW");

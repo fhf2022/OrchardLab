@@ -52,6 +52,9 @@ SparseResult inspectSparse();
 
 struct WorkerResult {
     bool arena = false;
+    bool ports = false;
+    bool rightsReleased = false;
+    unsigned messages = 0;
     bool recycled = false;
     bool released = false;
     unsigned started = 0;

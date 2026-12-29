@@ -16,6 +16,8 @@ const labels: Map<string, string> = new Map<string, string>([
   ['disconnect', '一方提前退出，另一方继续完成'],
   ['arena', 'iDroid 共享内存预留'], ['recycle', '回收并清零共享内存'],
   ['unmap', '释放共享区域'],
+  ['ports', 'Mach 端口与收发权'], ['messages', 'Mach 消息入队与取回'],
+  ['rights', '端口销毁与失效验证'],
   ['mapped', '同时预留与数据读回'], ['overlap', '地址冲突保护'],
   ['bsd', 'BSD 时间服务'], ['mach', 'Mach 时基服务'], ['bounds', '越界请求拒绝'],
   ['direct', 'BSD 直接分发'], ['indirect', 'BSD 间接分发'],
