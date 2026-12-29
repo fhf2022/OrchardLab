@@ -24,6 +24,18 @@ void serve(Call* call);
 inline constexpr int32_t brokerPid = 100;
 inline constexpr int32_t guestPid(unsigned i) { return brokerPid + 1 + i; }
 
+struct Line { char data[6]; }; // 0..19998 followed by LF
+struct Console {
+    int channel[2] = {-1, -1};
+    int value = -1;
+    bool open();
+    bool receive(int task, Call& call, const Line& line);
+    bool matches(int expected);
+    ~Console();
+    Console() = default;
+    Console(const Console&) = delete;
+};
+
 struct ProcessSession {
     struct Binding { int task = -1; int32_t host = -1; };
     Binding clients[2];

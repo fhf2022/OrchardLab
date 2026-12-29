@@ -1,28 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Our own build-time ELF adapters immediately follow the unchanged __text.
-// The launcher supplies five functions in the order found in __stubs. The
-// original Mach-O stubs are data only and remain untouched in the image.
+// Generate one 12-byte adapter for every import, in __stubs order.
+// The actual Mach-O stubs stay untouched in the read-only image.
+.set import_count, 6
+.set api_host_sp, import_count * 8
+.set api_guest_sp, api_host_sp + 8
+.set slot, 0
 .Limport0:
-    ldr x16, [x28]
+.rept import_count
+    ldr x16, [x28, #slot]
     b .Lhost_call
     nop
-.Limport1:
-    ldr x16, [x28, #8]
-    b .Lhost_call
-    nop
-.Limport2:
-    ldr x16, [x28, #16]
-    b .Lhost_call
-    nop
-.Limport3:
-    ldr x16, [x28, #24]
-    b .Lhost_call
-    nop
-.Limport4:
-    ldr x16, [x28, #32]
-    b .Lhost_call
-    nop
-.if (. - .Limport0) != 60
+    .set slot, slot + 8
+.endr
+.if (. - .Limport0) != 12 * import_count
 .error "Import adapter size mismatch"
 .endif
 
@@ -30,8 +21,8 @@
 // register arguments here. Keep its SP and return address across the call.
 .Lhost_call:
     mov x9, sp
-    str x9, [x28, #48]
-    ldr x10, [x28, #40]
+    str x9, [x28, #api_guest_sp]
+    ldr x10, [x28, #api_host_sp]
     mov sp, x10
     stp x9, x30, [sp, #-16]!
     blr x16

@@ -7,6 +7,7 @@
 #include "guest-abi.h"
 extern int gettimeofday(struct GuestTime*, void*);
 extern int mach_timebase_info(struct GuestTimebase*);
+extern long write(int, const void*, unsigned long);
 extern int getpid(void);
 extern int getppid(void);
 extern struct GuestFrame* orchard_framebuffer(void);
@@ -68,6 +69,14 @@ int main(int argc, const char* const* argv, const char* const* envp, const char*
     const int pid = getpid();
     const int parent = getppid();
     if (pid <= 0 || parent <= 0 || pid == parent) return -5;
+    char line[6];
+    line[5] = '\n';
+    int start = 5, rest = sum;
+    do {
+        line[--start] = (char)('0' + rest % 10);
+        rest /= 10;
+    } while (rest);
+    if (write(1, line + start, sizeof line - start) != (long)(sizeof line - start)) return -6;
     struct GuestFrame* frame = orchard_framebuffer();
     if (!frame) return -4;
     draw(frame, sum);

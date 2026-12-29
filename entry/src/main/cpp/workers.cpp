@@ -58,6 +58,7 @@ struct Packet {
     pid_t sender;
     unsigned sequence;
     uint32_t stackDepth;
+    Line line{};
 };
 // Each endpoint owns the packet until it publishes its next turn. The Unix
 // socket carries only a 32-bit notification, never registers or guest bytes.
@@ -103,6 +104,7 @@ struct Worker {
     pid_t pid = -1;
     Slot* slot = nullptr;
     CpuSurface surface;
+    Console console;
 };
 bool publish(int fd, Slot& slot, uint32_t turn, const Packet& message)
 {
@@ -133,7 +135,7 @@ struct GuestApi {
     uintptr_t guestSp;
     uintptr_t entrySp;
 };
-static_assert(offsetof(GuestApi, hostSp) == 40 && offsetof(GuestApi, guestSp) == 48);
+static_assert(offsetof(GuestApi, hostSp) == 48 && offsetof(GuestApi, guestSp) == 56);
 GuestApi* currentApi = nullptr;
 
 uintptr_t localSp()
@@ -159,9 +161,10 @@ Slot* currentSlot = nullptr;
 unsigned sequence = 0;
 bool stopAfterTwo = false;
 int guestValue = -1, guestInvalid = 0;
-void request(Call* call)
+void exchangeCall(Call* call, const Line* line)
 {
     Packet p{};
+    if (line) p.line = *line;
     if (currentApi) {
         if (!onHost()) _exit(18);
         p.stackDepth = static_cast<uint32_t>(currentApi->entrySp - currentApi->guestSp);
@@ -181,6 +184,8 @@ void request(Call* call)
     *call = p.call;
     memcpy(reinterpret_cast<void*>(output), &p.data, sizeof p.data);
 }
+
+void request(Call* call) { exchangeCall(call, nullptr); }
 
 // Only the fixed reply area is visible to the broker. An iOS caller's stack
 // pointer stays local to the client, even when both clients use the same VA.
@@ -211,6 +216,17 @@ int readIdentity(uint64_t service)
 }
 int readPid() { return readIdentity(bsdPid); }
 int readParent() { return readIdentity(bsdParent); }
+long writeOutput(int fd, const void* buffer, unsigned long size)
+{
+    const auto addr = reinterpret_cast<uintptr_t>(buffer);
+    if (fd != 1 || size < 2 || size > sizeof(Line) || !onHost() ||
+        addr < currentApi->guestSp || addr > currentApi->entrySp - size) return -1;
+    Line line{};
+    memcpy(line.data, buffer, size);
+    Call call{1, size, idroid::gen::B_write, 0};
+    exchangeCall(&call, &line);
+    return (call.flags & (1ull << 29)) || call.x0 != size ? -1 : static_cast<long>(size);
+}
 GuestFrame* clientFrame() { return onHost() ? currentSlot->frame : nullptr; }
 static_assert(sizeof(GuestTime) == 16 && sizeof(GuestTimebase) == 8);
 extern "C" int orchard_enter_main(uintptr_t, GuestApi*);
@@ -233,6 +249,7 @@ int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input =
             case GuestImport::Scale: imports.slots[i] = reinterpret_cast<uintptr_t>(&readScale); break;
             case GuestImport::Pid: imports.slots[i] = reinterpret_cast<uintptr_t>(&readPid); break;
             case GuestImport::Parent: imports.slots[i] = reinterpret_cast<uintptr_t>(&readParent); break;
+            case GuestImport::Write: imports.slots[i] = reinterpret_cast<uintptr_t>(&writeOutput); break;
             case GuestImport::Frame: imports.slots[i] = reinterpret_cast<uintptr_t>(&clientFrame); break;
         }
     }
@@ -373,6 +390,8 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
         if (!processes.bind(i, ports.endpoints[i].task, workers[i].pid)) result.error = EPROTO;
     }
     result.processes = !result.error && result.started == 2;
+    // Create private pipes only after both forks, so clients inherit neither end.
+    if (!result.error && (!workers[0].console.open() || !workers[1].console.open())) result.error = EIO;
     // Both clients are alive before the parent answers the first request.
     bool sawDisconnect = false;
     const unsigned calls = launch.interactive ? launch.rounds * frameSteps : services;
@@ -393,6 +412,10 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
                 break;
             }
             const unsigned phase = launch.interactive ? (n - 1) % frameSteps + 1 : n;
+            if (phase == frameSteps) {
+                if (!worker.console.matches(p.value)) { result.error = EIO; break; }
+                ++result.lines;
+            }
             if (launch.interactive && phase == frameSteps) {
                 const unsigned round = n / frameSteps - 1;
                 result.values[i] = p.value;
@@ -441,6 +464,12 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
                     break;
                 }
                 ++result.identities;
+                ++result.imports;
+            } else if (phase == 5) {
+                if (!worker.console.receive(ports.endpoints[i].task, p.call, p.line)) {
+                    result.error = EIO;
+                    break;
+                }
                 ++result.imports;
             } else {
                 memcpy(data, &p.data, sizeof p.data);

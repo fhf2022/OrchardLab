@@ -60,6 +60,7 @@ struct WorkerResult {
     bool unbound = false;
     unsigned identities = 0;
     unsigned stackCalls = 0;
+    unsigned lines = 0;
     bool rightsReleased = false;
     unsigned messages = 0;
     unsigned retries = 0;
@@ -79,9 +80,9 @@ struct WorkerResult {
     bool reaped = false;
     int error = 0;
 };
-enum class GuestImport { Clock, Scale, Pid, Parent, Frame };
-inline constexpr unsigned importCount = 5;
-// Four brokered calls and one local framebuffer import per entry.
+enum class GuestImport { Clock, Scale, Pid, Parent, Write, Frame };
+inline constexpr unsigned importCount = 6;
+// Five brokered calls and one local framebuffer import per entry.
 inline constexpr unsigned brokerCalls = importCount - 1;
 inline constexpr unsigned streamRounds = 16;
 struct GuestLaunch {
