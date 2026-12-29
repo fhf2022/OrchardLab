@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "layout.h"
+#include "direct.h"
 #include "commpage.h"
 #include "darwin.h"
 #include "gen/trap_names.inc"
@@ -9,23 +9,10 @@
 #include <cstring>
 
 namespace orchard {
-namespace {
+namespace direct {
 using namespace idroid;
-
-// This is a private ABI between two signed functions in the diagnostic HAP.
-struct Call {
-    uint64_t x0, x1, x16, flags;
-};
-struct Reply {
-    uint64_t first[2], second[2];
-    uint32_t ratio[2];
-    uint8_t guard[24];
-};
-static_assert(sizeof(Call) == 32 && sizeof(Reply) == 64);
-constexpr uintptr_t output = stackTop - vm::kPage + 256;
 constexpr uint64_t carry = 1ull << 29;
 constexpr uint64_t timebase = -static_cast<int64_t>(gen::M_mach_timebase_info_trap);
-extern "C" unsigned orchard_services(void*, void (*)(Call*));
 extern "C" const uint8_t __start_orchard_services_text[], __stop_orchard_services_text[];
 
 // Only the two time services are supported. No general system call forwarding.
@@ -61,6 +48,8 @@ void serve(Call* call)
 
 void testDirect(LayoutResult& result, std::span<const uint8_t> code)
 {
+    using namespace direct;
+    using namespace idroid;
     if (!matchesNative(code, __start_orchard_services_text, __stop_orchard_services_text,
                        reinterpret_cast<uintptr_t>(&orchard_services))) return;
     result.serviceBytes = code.size();

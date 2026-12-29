@@ -107,6 +107,14 @@ void addressSpace(const Report& r)
         r.check("replay", compact.layout, compact.error, "Mach-O + BSD + Mach");
         r.check("large", compact.large, 0, "32 GiB");
         r.check("reclaim", compact.released, compact.error, "68 GiB");
+        if (compact.layout) {
+            const auto& workers = compact.workers;
+            r.check("workers", workers.started == 2, workers.error, "2 × fork");
+            r.check("ipc", workers.replies == 10, workers.error, "10 / 10 · SOCK_SEQPACKET");
+            r.check("private", workers.isolated, workers.error, "2 × COW");
+            r.check("reaped", workers.reaped, 0, "2 × waitpid");
+            r.check("disconnect", compact.disconnect, 0, "2 + 5 · EOF");
+        }
     }
 }
 

@@ -18,7 +18,7 @@ set(FIXTURE "${ROOT}/tests/fixture.c")
 set(SERVICE "${ROOT}/tests/service.S")
 set(FIXTURE_FLAGS -ffreestanding -Oz -fomit-frame-pointer -fno-stack-protector -fno-unwind-tables)
 set_source_files_properties("${FIXTURE}" TARGET_DIRECTORY ikernel PROPERTIES COMPILE_OPTIONS "${FIXTURE_FLAGS}")
-target_sources(ikernel PRIVATE "${FIXTURE}" "${SERVICE}" direct.cpp)
+target_sources(ikernel PRIVATE "${FIXTURE}" "${SERVICE}" direct.cpp workers.cpp)
 add_custom_command(OUTPUT "${SAMPLE}"
   COMMAND "${FIXTURE_CC}" -target arm64-apple-ios16.0 ${FIXTURE_FLAGS} -c "${FIXTURE}" -o fixture.o
   COMMAND "${FIXTURE_CC}" -target arm64-apple-ios16.0 -c "${SERVICE}" -o service.o

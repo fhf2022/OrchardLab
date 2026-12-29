@@ -418,7 +418,15 @@ CompactResult inspectCompact()
         const auto data = loadSample();
         result.error = data.error;
         result.layout = data.loaded && data.rejectedOverlap && data.bsdFrame && data.indirectFrame &&
-            data.machFrame && data.errorFrame && data.stackArgs && data.stackLimits && data.nativeResult;
+            data.machFrame && data.errorFrame && data.stackArgs && data.stackLimits && data.nativeResult &&
+            data.serviceData && data.serviceGuard;
+        if (result.layout) {
+            result.workers = testWorkers(false);
+            if (result.workers.isolated) {
+                const auto recovery = testWorkers(true);
+                result.disconnect = recovery.reaped && recovery.isolated && recovery.replies == 7;
+            }
+        }
         // A large virtual allocation only. No physical pages from this request are touched.
         const auto large = allocate(largeSize, kHeapRangeHi, block);
         result.large = large >= kHeapRangeHi && large <= kNestingStart - largeSize && large % block == 0;

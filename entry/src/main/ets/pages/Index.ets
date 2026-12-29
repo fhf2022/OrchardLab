@@ -11,6 +11,9 @@ const labels: Map<string, string> = new Map<string, string>([
   ['kernelargs', '启动栈参数与对齐'], ['stacklimits', '非法启动栈参数拒绝'],
   ['client', '直接调用样本的指令比对'], ['gateway', 'ARM64 寄存器与条件标志'],
   ['reply', '直接分发结果读回'], ['guard', '越界及未支持的服务拒绝'],
+  ['workers', '同时启动两个工作进程'], ['ipc', '交替处理跨进程请求'],
+  ['private', '相同地址的数据隔离'], ['reaped', '工作进程正常退出并回收'],
+  ['disconnect', '一方提前退出，另一方继续完成'],
   ['mapped', '同时预留与数据读回'], ['overlap', '地址冲突保护'],
   ['bsd', 'BSD 时间服务'], ['mach', 'Mach 时基服务'], ['bounds', '越界请求拒绝'],
   ['direct', 'BSD 直接分发'], ['indirect', 'BSD 间接分发'],
@@ -78,8 +81,9 @@ struct Index {
       const conflict = items.some((r: Result) => r.key === 'address' && r.detail === 'errno=17');
       const compact = items.some((r: Result) => r.key === 'replay' && r.state === 'ok');
       const copied = items.some((r: Result) => r.key === 'fork' && r.state === 'ok');
+      const isolated = items.some((r: Result) => r.key === 'private' && r.state === 'ok');
       this.note = (blocked ? 'AbilityKit 子进程不可用。' : '') +
-        (copied ? 'POSIX 进程复制和共享页通过。' : '') +
+        (isolated ? '两个工作进程已独立完成服务调用。' : copied ? 'POSIX 进程复制和共享页通过。' : '') +
         (conflict ? '原定 92 GiB 地址范围有冲突。' : '') +
         (compact ? '采用 68 GiB 连续区间后，样本装载和调用分发通过。' : '') +
         '本次未启动 iOS。';

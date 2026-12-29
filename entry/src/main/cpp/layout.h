@@ -50,11 +50,22 @@ struct SparseResult {
 };
 SparseResult inspectSparse();
 
+struct WorkerResult {
+    unsigned started = 0;
+    unsigned replies = 0;
+    bool isolated = false;
+    bool reaped = false;
+    int error = 0;
+};
+WorkerResult testWorkers(bool earlyExit);
+
 struct CompactResult {
     bool reserved = false;
     bool layout = false;
     bool large = false;
     bool released = false;
+    WorkerResult workers;
+    bool disconnect = false;
     int error = 0;
 };
 CompactResult inspectCompact();
