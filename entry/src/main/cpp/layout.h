@@ -55,6 +55,7 @@ struct WorkerResult {
     bool ports = false;
     bool rightsReleased = false;
     unsigned messages = 0;
+    unsigned retries = 0;
     bool recycled = false;
     bool released = false;
     unsigned started = 0;

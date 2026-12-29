@@ -1,13 +1,16 @@
 diff --git a/kernel/ipc.cpp b/kernel/ipc.cpp
-index cc15689..8e3c0d9 100644
+index cc15689..ceb8406 100644
 --- a/kernel/ipc.cpp
 +++ b/kernel/ipc.cpp
-@@ -2586,6 +2586,15 @@ void init(int32_t pid) {
+@@ -2586,6 +2586,18 @@ void init(int32_t pid) {
    g_task = new_task(pid);
  }
  
 +bool detach_single_task() {
-+  if (!g || g->task_hi != 1 || g_task != 0 || g_timer_started || g_watch_started) return false;
++  if (!g || g_task != 0 || g_timer_started || g_watch_started) return false;
++  // task_hi is a high-water mark: task_destroy() only clears the used bit.
++  for (uint32_t t = 1; t < g->task_hi; ++t)
++    if (g->tasks[t].used) return false;
 +  g_task = -1;
 +  g_names_all = nullptr;
 +  g_rev_all = nullptr;

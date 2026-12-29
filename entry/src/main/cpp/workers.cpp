@@ -188,7 +188,8 @@ WorkerResult testWorkers(bool earlyExit)
             const auto& worker = workers[i];
             const auto event = receive(worker.channel, *worker.slot, 2 * n - 1, p);
             if (earlyExit && !i && n == 3 && event == Event::Closed) {
-                sawDisconnect = true;
+                sawDisconnect = ports.retire(i);
+                if (!sawDisconnect) { result.error = EPROTO; break; }
                 continue;
             }
             if (event != Event::Ready || p.sender != worker.pid || p.sequence != n ||
@@ -210,6 +211,7 @@ WorkerResult testWorkers(bool earlyExit)
         if (!finish(workers[i], earlyExit && !i ? earlyCode : 0)) ok = false;
     }
     result.reaped = ok;
+    result.retries = ports.retries;
     result.rightsReleased = ports.close();
     result.isolated = ok && !result.error && *tag == parentTag && sawDisconnect == earlyExit;
     memcpy(data, &saved, sizeof saved);

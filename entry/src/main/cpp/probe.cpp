@@ -110,7 +110,8 @@ void addressSpace(const Report& r)
         if (compact.layout) {
             const auto& workers = compact.workers;
             r.check("arena", workers.arena, workers.error, "8 GiB · memfd");
-            r.check("ports", workers.ports, workers.error, "2 × Mach port");
+            r.check("ports", workers.ports, workers.error, "1 broker + 2 Mach tasks");
+            r.check("retry", workers.retries == 10, workers.error, "10 × MACH_RCV_TOO_LARGE");
             r.check("messages", workers.messages == 10, workers.error, "10 / 10 · Mach IPC");
             r.check("rights", workers.rightsReleased, 0, "MACH_RCV_INVALID_NAME");
             r.check("workers", workers.started == 2, workers.error, "2 × fork");

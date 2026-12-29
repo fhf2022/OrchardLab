@@ -18,11 +18,18 @@ extern "C" unsigned orchard_services(void*, void (*)(Call*));
 void serve(Call* call);
 
 struct ReplyPorts {
-    int task = -1;
-    uint32_t ports[2]{};
+    struct Endpoint {
+        int task = -1;
+        uint32_t receive = 0;
+        uint32_t send = 0;
+    };
+    int broker = -1;
+    Endpoint endpoints[2];
     uint32_t initial = 0;
+    unsigned retries = 0;
     bool open();
-    bool deliver(unsigned index, unsigned sequence, Call& call, Reply& reply) const;
+    bool deliver(unsigned index, unsigned sequence, Call& call, Reply& reply);
+    bool retire(unsigned index);
     bool close();
 };
 } // namespace orchard::direct

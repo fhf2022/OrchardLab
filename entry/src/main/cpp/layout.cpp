@@ -425,7 +425,8 @@ CompactResult inspectCompact()
             if (result.workers.isolated && result.workers.released) {
                 const auto recovery = testWorkers(true);
                 result.disconnect = recovery.reaped && recovery.isolated && recovery.replies == 7 &&
-                    recovery.recycled && recovery.released && recovery.rightsReleased;
+                    recovery.messages == 7 && recovery.retries == 7 && recovery.recycled &&
+                    recovery.released && recovery.rightsReleased;
             }
         }
         // A large virtual allocation only. No physical pages from this request are touched.
