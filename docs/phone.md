@@ -269,3 +269,11 @@ Clang 和 ld64.lld 分别生成 iOS ARM64 可执行文件与 OrchardDraw.dylib�
 首次来回切换时，ArkUI 重新创建输入控件会再次触发当前值的回调，把旧的正确结果清空。现仅在文本实际改变时清除结果。复测默认结果 42 和手工输入的 987 + 65 = 1052 均能恢复，修改后的程序名及文本也会保留。另增加 `-ExerciseUI` 覆盖两次往返及重新提交原生帧。
 
 5 轮冷启动和 5 轮同进程复测各通过 69 项必检及原生画面提交。两项原版对照仍分别为 16010004 和 EEXIST。包检查同时核对 NativeWindow、NativeBuffer 导入，以及两个原生库的非执行栈和装载段权限。
+
+### 最终保留包复验
+
+代码版本 `9157cb9`。清理原生编译产物并运行 Hvigor clean 后重新构建，包内 liborchard.so 和 libikernel.so 与清理前的 SHA-256 一致。用 DevEco 的 hap-sign-tool 验签成功。保留包 6,177,324 字节，SHA-256 为 `4BF8948F7667081B7CE7A99BFEDABB617636F7E5260C766F576BD8EF888229AB`。每次重新签名都可能产生不同的包哈希。
+
+用保留包执行 `-RequireOriginal`，按预期在原生子进程条件上失败，两项失败都能从日志读出。再执行 `./scripts/test-phone.ps1 -HapPath ./out/OrchardLab-debug.hap -Runs 5 -WarmRuns 5 -ExerciseUI`，每轮 69 项和画面均通过，随机改名、恢复已绘制结果、再次查看标准输出也通过。此时单次前台进程内存抽样为 38,749 KiB PSS，只代表当时的演示程序。
+
+已移除调试期临时亮屏锁，应用窗口仍保持亮屏。系统息屏时间为 600,000 毫秒。没有把手机标识、截图、签名文件、HAP 或原始调试日志提交到代码仓库。

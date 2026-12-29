@@ -14,6 +14,25 @@
 2. **地址布局。** 每个进程都希望在相同的虚拟地址找到自己的程序、栈及数据。本机已验证 [4, 72) GiB 可连续预留。两个线程仍共享同一地址空间，无法仅靠换线程隔离两个使用相同地址的程序。
 3. **进程能力。** 这台手机上 `OH_Ability_IsNativeChildProcessSupported` 返回 false，实际启动返回 16010004。华为[原生子进程接口](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/capi-native-child-process-h/)与[进程模型](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/process-model-overview/)说明了设备差异。另测的 POSIX `fork()` 可复制应用的进程，父子进程能交换共享页数据。这个接口没有提供 AbilityKit 的生命周期管理。
 
+## 平行窗的哪些部分已经在手机上验证
+
+平行窗的[设备清单](https://github.com/hackeris/ParallelWin/blob/a7711ff9b27ffa3bc89aa28766fc5b536a3d7389/entry/src/main/module.json5#L6)列出平板和二合一设备。手机实验从这些实现里借鉴了服务分发、进程通信和提交画面的设计。实际的 iOS 服务由本项目适配的 iDroid 核心提供。
+
+| 机制 | 平行窗 | OrchardLab 的真机结果 |
+| --- | --- | --- |
+| 进程 | [通过 AbilityKit 创建原生子进程](https://github.com/hackeris/ParallelWin/blob/a7711ff9b27ffa3bc89aa28766fc5b536a3d7389/native/host/application.cpp#L84-L95) | 该接口在本机关闭。使用 POSIX fork 和 waitpid 管理两个短时工作进程，映射到 iDroid 进程表。未验证长期后台运行 |
+| 系统服务 | [选择可直接进入 NT 分发器的调用](https://github.com/hackeris/ParallelWin/blob/a7711ff9b27ffa3bc89aa28766fc5b536a3d7389/patches/0042-native-arm64-service-dispatch.patch) | 用受限的已签名适配函数向 iDroid 传递寄存器帧，执行 BSD 时间、身份、标准输出和 Mach 时基服务 |
+| 通信 | [本地套接字与共享数据](https://github.com/hackeris/ParallelWin/blob/a7711ff9b27ffa3bc89aa28766fc5b536a3d7389/patches/0001-harmonyos.patch#L2956) | 套接字只发轮次通知。两个进程使用独立 Mach 任务、回复端口和共享内存槽位。一个进程退出后另一个还能完成请求 |
+| 图形 | [NativeBuffer 和 NativeWindow](https://github.com/hackeris/ParallelWin/blob/a7711ff9b27ffa3bc89aa28766fc5b536a3d7389/native/host/display.cpp#L398-L477) | 自编 iOS 绘图库在 CPU 上生成图像，经 IOSurface、原生窗口提交到 ArkUI。没有验证 UIKit、Metal 或系统合成器 |
+
+## 从签名样本到完整系统之间的差距
+
+P13 可以执行上游未修改的 [hello.c](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/tests/guest/hello.c)。使用 iOS ARM64 目标编译原文件，采用工程自己的精简 printf 和系统服务接口。执行前从随包的 Mach-O 数据核对代码、导入、入口及只读字符串，实际调用 HAP 签名范围内的函数。应用不会把任意输入文件转换为可执行代码。
+
+上游[正常启动流程](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/docs/architecture.md#core-design)还需要系统动态链接器、共享缓存、系统库、线程环境、完整的系统调用路径和长期运行的进程树。现有适配层只认识预先编译的少量导入，无法直接启动 launchd。原始连续地址冲突已找到适合样本的较小区间，系统级共享缓存能否适应该区间还需独立验证。
+
+下一阶段的优先项是确认目标设备上受支持的程序装载路径和真实系统库所需的 ABI。仅有一条通过认证返回的指令序列，不能推导出完整的 arm64e 支持。在确认这些条件前，下载固件无法让目前的 HAP 直接启动 iOS。
+
 ## 公开项目的证据范围
 
 | 参考 | 仓库能支持的判断 |
@@ -30,4 +49,4 @@
 
 保留独立私有仓库，使用 `upstream.lock` 和补丁复现上游修改，避免重复提交整个上游仓库。应用使用独立名称、包名和图标，遵守[上游名称与图标约定](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/TRADEMARKS.md)。公开参考项目未作为产品依赖。
 
-当前手机实验只带自编样本。完整固件阶段另计，[上游的 iOS 表格](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/README.md#supported-systems) 给出的量级为下载 11 GB、设备可用存储 50 GB。本阶段没有下载固件，也不需要在电脑上预留同等空间。
+当前手机实验只带源码构建的样本。完整固件阶段另计，[上游的 iOS 表格](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/README.md#supported-systems) 给出的量级为下载 11 GB、设备可用存储 50 GB。该数字是 Android 版本的参考值。本阶段没有下载固件，也不需要在电脑上预留同等空间。
