@@ -47,7 +47,8 @@ function Invoke-OrchardCheck {
 }
 
 $checks = @('page','abi','atomics','self','macho','invalid','mapped','overlap',
-    'image','stack','cache','comm','heap','bsd','mach','bounds','direct','indirect','machframe','errorframe')
+    'image','stack','cache','comm','heap','bsd','mach','bounds','direct','indirect','machframe','errorframe',
+    'exclude','allocate','release')
 if ($LayoutOnly) {
     Write-Output 'Scope: fixture and handler checks only. Guest boot not tested.'
 } else {

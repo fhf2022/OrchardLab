@@ -11,6 +11,8 @@ const labels: Map<string, string> = new Map<string, string>([
   ['bsd', 'BSD 时间服务'], ['mach', 'Mach 时基服务'], ['bounds', '越界请求拒绝'],
   ['direct', 'BSD 直接分发'], ['indirect', 'BSD 间接分发'],
   ['machframe', 'Mach 调用分发'], ['errorframe', '错误码和进位标志'],
+  ['capacity', '按 1 GiB 分块预留及最大连续区间'], ['exclude', '分配器排除已占用的地址'],
+  ['allocate', '普通区与堆区分配和读写'], ['release', '回收并复核地址分配表'],
   ['socket', '通信通道'], ['child', '原生子进程'], ['page', '内存页大小'],
   ['abi', '结构体转换'], ['atomics', '原子指令'], ['address', '连续地址预留 · 4 至 96 GiB'],
   ['self', '本进程内存读取'], ['fork', '进程间共享页'], ['pac', '指针认证查询'],

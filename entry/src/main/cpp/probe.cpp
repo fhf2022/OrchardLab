@@ -77,6 +77,12 @@ void addressSpace(const Report& r)
         const int result = orchard::testReservation(region);
         r.check(region.key, !result, result, region.label);
     }
+    const auto sparse = orchard::inspectSparse();
+    r.sendLine("info|capacity|" + std::to_string(sparse.availableGiB) + "/92 GiB · max " +
+        std::to_string(sparse.longestGiB) + " GiB");
+    r.check("exclude", sparse.excluded, sparse.error, "vm::claim_if_free");
+    r.check("allocate", sparse.allocated, sparse.error, "2 MiB + 64 KiB");
+    r.check("release", sparse.released, sparse.error, "vm::is_free");
 }
 
 void sharedPage(const Report& r, size_t page)

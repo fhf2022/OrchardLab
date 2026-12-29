@@ -28,4 +28,14 @@ struct LayoutResult {
     int error = 0;
 };
 LayoutResult inspectLayout();
+
+struct SparseResult {
+    unsigned availableGiB = 0;
+    unsigned longestGiB = 0;
+    bool excluded = false;
+    bool allocated = false;
+    bool released = false;
+    int error = 0;
+};
+SparseResult inspectSparse();
 }

@@ -11,6 +11,7 @@
 #include <array>
 #include <cerrno>
 #include <cstring>
+#include <mutex>
 #include <span>
 
 extern "C" const uint8_t orchard_sample[], orchard_end[];
@@ -47,6 +48,75 @@ struct Reservation {
                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
         if (base == MAP_FAILED) return errno;
         return base == requested ? 0 : EADDRNOTAVAIL;
+    }
+};
+
+constexpr size_t block = 1ull << 30;
+constexpr size_t extent = kGuestHiDefault - kGuestLo;
+static_assert(extent % block == 0);
+
+// Start with every page excluded. Only give the allocator blocks we actually own.
+// No mapping-changing vm::* API (such as reset/release) is used in the UI process.
+struct SparseSpace {
+    std::array<Reservation, extent / block> areas;
+    ~SparseSpace() { mark(kGuestLo, extent, false); }
+
+    bool owns(uint64_t addr, size_t length) const {
+        if (!length || !range_in_guest(addr, length)) return false;
+        const size_t first = (addr - kGuestLo) / block;
+        const size_t last = (addr - kGuestLo + length - 1) / block;
+        if (last >= areas.size()) return false;
+        for (size_t i = first; i <= last; ++i) {
+            if (areas[i].base != reinterpret_cast<void*>(kGuestLo + i * block)) return false;
+        }
+        return true;
+    }
+
+    bool checkPage(uint64_t address, uint64_t value) const {
+        if (!owns(address, kPage)) return false;
+        auto* word = reinterpret_cast<uint64_t*>(address);
+        if (mprotect(word, kPage, PROT_READ | PROT_WRITE) != 0) return false;
+        *word = value;
+        uint64_t readback = 0;
+        const bool ok = idroid::trap::copy_in(&readback, address, sizeof readback) && readback == value;
+        return mprotect(word, kPage, PROT_NONE) == 0 && ok;
+    }
+
+    void exercise(SparseResult& result) {
+        unsigned run = 0;
+        for (size_t i = 0; i < areas.size(); ++i) {
+            const uintptr_t address = kGuestLo + i * block;
+            const int error = areas[i].acquire({address, block, nullptr, nullptr});
+            if (error == EEXIST) {
+                if (claim_if_free(address, kPage)) { result.error = EFAULT; return; }
+                run = 0;
+                continue;
+            }
+            if (error) { result.error = error; return; }
+            ++result.availableGiB;
+            if (++run > result.longestGiB) result.longestGiB = run;
+            mark(address, block, false);
+        }
+        // Keep the loader's image, stack, shared cache and commpage nesting out of allocations.
+        for (const auto& r : plan) {
+            if (!owns(r.base, r.size)) { result.error = EEXIST; return; }
+            if (r.base != kHeapRangeLo) mark(r.base, r.size, true);
+        }
+        mark(kNestingStart, kNestingEnd - kNestingStart, true);
+        result.excluded = !claim_if_free(kGuestLo, kPage) && !claim_if_free(kCommpage, kPage);
+        if (!result.excluded) return;
+        constexpr size_t normalSize = 2ull << 20;
+        constexpr size_t heapSize = 64ull << 10;
+        const auto normal = allocate(normalSize, kAllocHint, normalSize);
+        const auto heap = allocate(heapSize, kHeapRangeLo, heapSize, true);
+        if (!owns(normal, normalSize) || !owns(heap, heapSize) ||
+            normal % normalSize || heap % heapSize || normal + normalSize > kDefaultRangeEnd ||
+            heap < kHeapRangeLo || heap + heapSize > kHeapRangeHi) return;
+        result.allocated = checkPage(normal, 0x7341) && checkPage(normal + normalSize - kPage, 0x7342) &&
+            checkPage(heap, 0x7343) && checkPage(heap + heapSize - kPage, 0x7344);
+        mark(normal, normalSize, false);
+        mark(heap, heapSize, false);
+        result.released = claim_if_free(normal, normalSize) && claim_if_free(heap, heapSize);
     }
 };
 
@@ -184,6 +254,24 @@ int testReservation(const Region& region)
 {
     Reservation memory;
     return memory.acquire(region);
+}
+
+SparseResult inspectSparse()
+{
+    // The upstream bitmap is process-wide. This diagnostic requires a pristine one.
+    static std::mutex mutex;
+    std::lock_guard guard(mutex);
+    SparseResult result;
+    if (guest_hi() != kGuestHiDefault || !claim_if_free(kGuestLo, extent)) {
+        result.error = EBUSY;
+        return result;
+    }
+    {
+        SparseSpace space;
+        space.exercise(result);
+    }
+    result.released = result.released && is_free(kGuestLo, extent);
+    return result;
 }
 
 LayoutResult inspectLayout()
