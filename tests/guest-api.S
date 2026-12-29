@@ -2,7 +2,7 @@
 // Our own build-time ELF adapters immediately follow the unchanged __text.
 // Generate one 12-byte adapter for every import, in __stubs order.
 // The actual Mach-O stubs stay untouched in the read-only image.
-.set import_count, 6
+.set import_count, 7
 .set api_host_sp, import_count * 8
 .set api_guest_sp, api_host_sp + 8
 .set slot, 0
@@ -20,6 +20,10 @@
 // Run the signed services on the original host stack. The guest has only
 // register arguments here. Keep its SP and return address across the call.
 .Lhost_call:
+    // Imports from the paired guest library stay on the guest stack.
+    adr x17, orchard_draw
+    cmp x16, x17
+    b.eq orchard_draw
     mov x9, sp
     str x9, [x28, #api_guest_sp]
     ldr x10, [x28, #api_host_sp]

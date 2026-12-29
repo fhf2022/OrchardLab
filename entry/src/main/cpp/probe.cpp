@@ -120,15 +120,18 @@ void addressSpace(const Report& r)
                     symbol == orchard::GuestImport::Scale ? "Mach" :
                     symbol == orchard::GuestImport::Pid ? "PID" :
                     symbol == orchard::GuestImport::Parent ? "PPID" :
-                    symbol == orchard::GuestImport::Write ? "write" : "Frame";
+                    symbol == orchard::GuestImport::Write ? "write" :
+                    symbol == orchard::GuestImport::Draw ? "Draw" : "Frame";
             }
+            r.check("dylib", compact.libraryBytes && workers.frames == 2, compact.error,
+                    "OrchardDraw · " + std::to_string(compact.libraryBytes) + " B");
             r.check("binding", compact.guestBytes != 0, compact.error, order);
             r.check("frames", workers.frames == 2, workers.error, "2 × 272 × 96 · BGRA");
             r.check("surfaces", workers.surfaces, workers.error, "2 × IOSurface · 1088 B/row");
             r.check("seeds", workers.seeds, workers.error, "1 → 2 → 2");
             r.check("handoff", workers.handoff, workers.error, "2 × IOSurface Mach port");
             r.check("retired", workers.surfacesReleased, workers.error, "2 × port_deallocate");
-            r.check("bindguard", compact.bindChecks, compact.error, "4 / 4");
+            r.check("bindguard", compact.bindChecks && compact.libraryBytes, compact.error, "9 / 9");
             r.check("launch", workers.values[0] == 42 && workers.values[1] == 579, workers.error,
                     std::to_string(workers.values[0]) + " / " + std::to_string(workers.values[1]));
             r.check("badarg", workers.rejectedInput, workers.error, "19x → -1");

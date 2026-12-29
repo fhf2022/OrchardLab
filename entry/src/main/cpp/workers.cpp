@@ -135,7 +135,7 @@ struct GuestApi {
     uintptr_t guestSp;
     uintptr_t entrySp;
 };
-static_assert(offsetof(GuestApi, hostSp) == 48 && offsetof(GuestApi, guestSp) == 56);
+static_assert(offsetof(GuestApi, hostSp) == 56 && offsetof(GuestApi, guestSp) == 64);
 GuestApi* currentApi = nullptr;
 
 uintptr_t localSp()
@@ -250,6 +250,7 @@ int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input =
             case GuestImport::Pid: imports.slots[i] = reinterpret_cast<uintptr_t>(&readPid); break;
             case GuestImport::Parent: imports.slots[i] = reinterpret_cast<uintptr_t>(&readParent); break;
             case GuestImport::Write: imports.slots[i] = reinterpret_cast<uintptr_t>(&writeOutput); break;
+            case GuestImport::Draw: imports.slots[i] = reinterpret_cast<uintptr_t>(&orchard_draw); break;
             case GuestImport::Frame: imports.slots[i] = reinterpret_cast<uintptr_t>(&clientFrame); break;
         }
     }

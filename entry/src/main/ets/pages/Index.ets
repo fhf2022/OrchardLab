@@ -28,6 +28,7 @@ const labels: Map<string, string> = new Map<string, string>([
   ['arena', 'iDroid 共享内存预留'], ['recycle', '回收并清零共享内存'],
   ['unmap', '释放共享区域'],
   ['stdout', '标准输出、返回值和画面核对'],
+  ['dylib', '绘图库导出与跨镜像调用'],
   ['gueststack', '来宾栈与宿主栈切换'],
   ['processes', '来宾进程号与父进程号'], ['unbound', '退出后清除进程映射'],
   ['ports', '独立任务与跨任务发送权'], ['messages', '同名端口隔离与完整接收'],
@@ -259,7 +260,7 @@ struct Index {
           Row() {
             Text('果园实验室').fontColor('#133D33').fontSize(26).fontWeight(FontWeight.Bold)
             Blank()
-            Text('P10').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+            Text('P11').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
           }.width('100%')
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}  ·  原生 HAP`)
             .fontSize(14).fontColor('#536963')

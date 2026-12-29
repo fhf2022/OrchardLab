@@ -12,6 +12,12 @@ orchard_end:
 guest_image:
 .incbin "@GUEST@"
 guest_image_end:
+.balign 8
+.global draw_image, draw_image_end
+.hidden draw_image, draw_image_end
+draw_image:
+.incbin "@DRAW@"
+draw_image_end:
 
 // Statically linked at build time, part of the HAP's signed native library.
 .section .text.orchard_guest,"ax",@progbits
@@ -24,6 +30,15 @@ orchard_guest_main:
 orchard_guest_end:
 .size orchard_guest_main, . - orchard_guest_main
 #include "@GUEST_API@"
+
+.balign 16
+.global orchard_draw, orchard_draw_end
+.hidden orchard_draw, orchard_draw_end
+.type orchard_draw, %function
+orchard_draw:
+.incbin "@DRAW_TEXT@"
+orchard_draw_end:
+.size orchard_draw, . - orchard_draw
 
 // x0 points to the validated KernelArgs on the private guest stack.
 // x28 points to the host-side API and both stack saves. No TLS change.

@@ -18,6 +18,7 @@
 
 extern "C" const uint8_t orchard_sample[], orchard_end[];
 extern "C" const uint8_t guest_image[], guest_image_end[], orchard_guest_end[];
+extern "C" const uint8_t draw_image[], draw_image_end[];
 extern "C" const uint8_t __start_orchard_entry[], __stop_orchard_entry[];
 extern "C" unsigned long orchard_main(const volatile unsigned long*, const volatile unsigned*,
                                        unsigned long, unsigned long);
@@ -381,6 +382,19 @@ static int prepareGuest(GuestLaunch& launch, const char* const (&inputs)[3][2], 
                                   reinterpret_cast<uintptr_t>(guest_image));
     Image image;
     if (!decode(data, image) || image.serviceBytes || image.count != 4) return ENOEXEC;
+    // The upper half of the 16 MiB data reservation holds the read-only library.
+    // Its two file segments have equal file offsets and relative VM addresses.
+    const auto libraryBase = kGuestLo + plan[0].size / 2;
+    const auto& last = image.segments[image.count - 1];
+    if (last.addr + last.length > libraryBase) return ENOEXEC;
+    const auto length = reinterpret_cast<uintptr_t>(draw_image_end) - reinterpret_cast<uintptr_t>(draw_image);
+    if (!length || length > plan[0].size / 2) return ENOEXEC;
+    auto* lib = reinterpret_cast<uint8_t*>(libraryBase);
+    if (mprotect(lib, round_up(length), PROT_READ | PROT_WRITE)) return errno;
+    memcpy(lib, draw_image, length);
+    if (mprotect(lib, round_up(length), PROT_READ)) return errno;
+    launch.libraryBytes = verifyDrawingLibrary({lib, length}, !launch.interactive);
+    if (!launch.libraryBytes) return ENOEXEC;
     const auto codeEnd = image.codeOffset + image.codeBytes;
     if (!bindImports(data, codeEnd, launch.imports)) return ENOEXEC;
     if (!launch.interactive) {
@@ -486,6 +500,7 @@ CompactResult inspectCompact()
         if (result.layout) result.error = prepareGuest(launch, inputs, result.bindChecks);
         memcpy(result.imports, launch.imports, sizeof launch.imports);
         result.guestBytes = launch.codeBytes;
+        result.libraryBytes = launch.libraryBytes;
         if (result.guestBytes) {
             result.workers = runWorkers(false, launch);
             if (result.workers.isolated && result.workers.released) {

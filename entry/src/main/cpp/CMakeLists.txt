@@ -36,15 +36,25 @@ set_source_files_properties(workers.cpp surfaces.cpp TARGET_DIRECTORY ikernel PR
 set(GUEST "${CMAKE_CURRENT_BINARY_DIR}/guest.macho")
 set(GUEST_TEXT "${CMAKE_CURRENT_BINARY_DIR}/guest.text")
 set(GUEST_CHECK "${CMAKE_CURRENT_SOURCE_DIR}/check-guest.cmake")
+set(DRAW_SOURCE "${ROOT}/tests/draw.c")
+set(DRAW "${CMAKE_CURRENT_BINARY_DIR}/OrchardDraw.dylib")
+set(DRAW_TEXT "${CMAKE_CURRENT_BINARY_DIR}/draw.text")
+add_custom_command(OUTPUT "${DRAW}" "${DRAW_TEXT}"
+  COMMAND "${FIXTURE_CC}" -target arm64-apple-ios16.0 ${FIXTURE_FLAGS} -ffixed-x28 -c "${DRAW_SOURCE}" -o draw.o
+  COMMAND "${FIXTURE_LD}" -arch arm64 -dylib -platform_version ios 16.0 16.0
+          -install_name "@rpath/OrchardDraw.dylib" -o "${DRAW}" draw.o
+  COMMAND "${FIXTURE_OBJCOPY}" --dump-section "__TEXT,__text=draw.text" "${DRAW}" draw.copy
+  COMMAND "${CMAKE_COMMAND}" -E rm -f draw.copy
+  DEPENDS "${DRAW_SOURCE}" "${ROOT}/tests/guest-abi.h" BYPRODUCTS draw.o VERBATIM)
 # Only our own fixed, freestanding program is built here. No input file is
 # accepted from the device, the network or a configurable payload location.
 add_custom_command(OUTPUT "${GUEST}" "${GUEST_TEXT}"
   COMMAND "${FIXTURE_CC}" -target arm64-apple-ios16.0 ${FIXTURE_FLAGS} -ffixed-x28 -c "${GUEST_SOURCE}" -o guest.o
-  COMMAND "${FIXTURE_LD}" -arch arm64 -platform_version ios 16.0 16.0 -e _main -o "${GUEST}" guest.o "${GUEST_TBD}"
+  COMMAND "${FIXTURE_LD}" -arch arm64 -platform_version ios 16.0 16.0 -e _main -o "${GUEST}" guest.o "${GUEST_TBD}" "${DRAW}"
   COMMAND "${CMAKE_COMMAND}" "-DREADOBJ=${FIXTURE_READOBJ}" -P "${GUEST_CHECK}"
   COMMAND "${FIXTURE_OBJCOPY}" --dump-section "__TEXT,__text=guest.text" "${GUEST}" guest.copy
   COMMAND "${CMAKE_COMMAND}" -E rm -f guest.copy
-  DEPENDS "${GUEST_SOURCE}" "${GUEST_TBD}" "${ROOT}/tests/guest-abi.h" "${GUEST_CHECK}"
+  DEPENDS "${GUEST_SOURCE}" "${GUEST_TBD}" "${DRAW}" "${ROOT}/tests/guest-abi.h" "${GUEST_CHECK}"
   BYPRODUCTS guest.o VERBATIM)
 set(RETURN_SOURCE "${ROOT}/tests/arm64e.c")
 set(RETURN_TEXT "${CMAKE_CURRENT_BINARY_DIR}/return.text")
@@ -58,10 +68,10 @@ add_custom_command(OUTPUT "${RETURN_TEXT}"
   COMMAND "${CMAKE_COMMAND}" -E rm -f return.copy
   DEPENDS "${RETURN_SOURCE}" "${RETURN_CHECK}" BYPRODUCTS return.o return.macho VERBATIM)
 configure_file(fixture.S.in fixture.S @ONLY)
-add_custom_target(fixture_data DEPENDS "${SAMPLE}" "${GUEST}" "${GUEST_TEXT}" "${RETURN_TEXT}")
+add_custom_target(fixture_data DEPENDS "${SAMPLE}" "${GUEST}" "${GUEST_TEXT}" "${DRAW}" "${DRAW_TEXT}" "${RETURN_TEXT}")
 add_dependencies(ikernel fixture_data)
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/fixture.S" TARGET_DIRECTORY ikernel
-  PROPERTIES OBJECT_DEPENDS "${SAMPLE};${GUEST};${GUEST_TEXT};${GUEST_API};${RETURN_TEXT}")
+  PROPERTIES OBJECT_DEPENDS "${SAMPLE};${GUEST};${GUEST_TEXT};${GUEST_API};${DRAW};${DRAW_TEXT};${RETURN_TEXT}")
 target_sources(ikernel PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fixture.S" layout.cpp imports.cpp surfaces.cpp)
 # Keep the guest dispatcher and assembly symbols local to this shared object.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/kernel/exports.map"
