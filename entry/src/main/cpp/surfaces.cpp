@@ -3,6 +3,7 @@
 #include "direct.h"
 #include "guest-abi.h"
 #include "iosurface.h"
+#include "ipc.h"
 #include "trap.h"
 #include <cstring>
 
@@ -37,6 +38,7 @@ bool CpuSurface::open()
     if (io::method(0, {}, {}, &props, scalars, reply) != 0 || reply.size() < 0x4c) return false;
     uint64_t pixels = 0;
     memcpy(&id, reply.data() + 0x18, sizeof id);
+    client = id != 0;
     memcpy(&pixels, reply.data(), sizeof pixels);
     io::Props layout{};
     void* base = nullptr;
@@ -66,13 +68,48 @@ bool CpuSurface::complete()
     return accessFrame(id, true, true, 2) && intact;
 }
 
+// Follow the upstream surfaceport test: leave only the Mach send right
+// alive, then recover the same surface and its pixels through that right.
+bool CpuSurface::handoff()
+{
+    if (!client || !held || writing || !frame) return false;
+    std::vector<uint8_t> reply;
+    std::vector<uint64_t> scalars;
+    if (io::method(35, {id, 0}, {}, nullptr, scalars, reply) || scalars.size() != 1 || !scalars[0]) return false;
+    port = static_cast<uint32_t>(scalars[0]);
+    const uint64_t args[] = {id, 0, 0};
+    io::unhold(id);
+    held = false;
+    if (io::trap(4, args) || io::trap(5, args)) return false;
+    client = false;
+    const auto old = reinterpret_cast<uintptr_t>(frame);
+    frame = nullptr;
+    if (io::method(34, {port}, {}, nullptr, scalars, reply)) return false;
+    client = true;
+    if (reply.size() < 0x4c) return false;
+    uint32_t retrieved = 0;
+    uint64_t base = 0, offset = 0;
+    memcpy(&retrieved, reply.data() + 0x18, sizeof retrieved);
+    memcpy(&base, reply.data(), sizeof base);
+    memcpy(&offset, reply.data() + 0x40, sizeof offset);
+    if (retrieved != id || offset != 64 || base != old - offset) return false;
+    frame = reinterpret_cast<GuestFrame*>(base + offset);
+    return accessFrame(id, false, true, 2) && accessFrame(id, true, true, 2);
+}
+
 bool CpuSurface::close()
 {
     if (!id) return false;
     if (writing) complete();
     if (held) io::unhold(id);
     const uint64_t args[] = {id, 0, 0};
-    const bool closed = !io::trap(4, args) && !io::trap(5, args);
+    bool closed = !client || (!io::trap(4, args) && !io::trap(5, args));
+    if (port) {
+        if (idroid::ipc::port_deallocate(port)) closed = false;
+        std::vector<uint64_t> scalars;
+        std::vector<uint8_t> reply;
+        if (!io::method(34, {port}, {}, nullptr, scalars, reply)) closed = false;
+    }
     io::Props unused{};
     void* stale = nullptr;
     const bool found = io::hold(id, &unused, &stale);

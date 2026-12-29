@@ -63,6 +63,7 @@ struct WorkerResult {
     unsigned frames = 0;
     bool surfaces = false;
     bool seeds = false;
+    bool handoff = false;
     bool surfacesReleased = false;
     int values[2] = {-1, -1};
     bool rejectedInput = false;

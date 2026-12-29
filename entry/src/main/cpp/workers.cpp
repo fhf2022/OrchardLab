@@ -350,6 +350,12 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
     }
     if (!result.seeds && !result.error) result.error = EIO;
     if (ok && !result.error) {
+        result.handoff = workers[0].surface.handoff() && workers[1].surface.handoff() &&
+            workers[0].surface.port != workers[1].surface.port;
+        if (!result.handoff) result.error = EPROTO;
+        for (auto& w : workers) w.slot->frame = w.surface.frame;
+    }
+    if (ok && !result.error) {
         // The acquire of the last packet and waitpid precede all CPU reads.
         for (unsigned i = earlyExit ? 1 : 0; i < 2; ++i) {
             if (validFrame(*workers[i].slot, result.values[i])) ++result.frames;

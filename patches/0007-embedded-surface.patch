@@ -1,8 +1,16 @@
 diff --git a/kernel/iosurface.cpp b/kernel/iosurface.cpp
-index 65ea223..72f762c 100644
+index 65ea223..4450995 100644
 --- a/kernel/iosurface.cpp
 +++ b/kernel/iosurface.cpp
-@@ -128,6 +128,8 @@ struct Table {
+@@ -86,6 +86,7 @@ struct Surface {
+   uint64_t event = 0;  // the host's name for a shared Metal event, reserved during export
+   bool named = false;  // the host accepted the export
+   bool crowded = false;  // it had a holder more than cells: a cell may not say all a process has
++  void* storage = nullptr;  // embedded CPU pixels live until the last global reference
+ };
+ 
+ constexpr size_t kKvLockStripes = 64;
+@@ -128,6 +129,8 @@ struct Table {
  };
  
  Table* g;
@@ -11,14 +19,6 @@ index 65ea223..72f762c 100644
  
  // This process's mappings (g_local_lock: its threads make and drop them at the same time,
  // the one that shows the display's swaps among them).
-@@ -140,6 +142,7 @@ struct Local {
-   uint64_t ram_at;
-   uint32_t writers = 0;  // outstanding write locks taken through this mapping
-   int requests = 0;  // how many of refs are pages_for_gpu's, which are no holder's
-+  void* storage = nullptr;  // shared-arena allocation for an embedded CPU surface
- };
- struct OrphanMapping {
-   uint64_t addr, len;
 @@ -576,7 +579,7 @@ uint32_t change_uses(std::atomic<uint64_t>& uses, uint32_t category, bool more,
  // The cell of this process's uses of s, under g->lock; null where it is not counted. `last`: only
  // if it has one reference left, and no other that was not counted.
@@ -37,62 +37,73 @@ index 65ea223..72f762c 100644
    std::atomic<uint64_t>* cell = nullptr;
    std::atomic<uint64_t>* uses = nullptr;
    uint32_t held = 0;
-@@ -785,6 +788,16 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
+@@ -785,6 +788,20 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
      if (l.id == id) { l.refs++; *out = l; return true; }
    char f[path::kMax + 64];
    uint64_t len = kStatePage + alloc_size;
 +  if (embedded_owner) {
-+    // Existing references were handled by the lookup above. No reopening
-+    // after last detach and no mappings outside our arena.
-+    if (!create || in_ram || len > (16ull << 20)) return false;
-+    void* storage = shm::alloc(len + kStatePage);
-+    const uint64_t addr = vm::round_up(reinterpret_cast<uintptr_t>(storage));
-+    g_local.push_back({id, addr, len, 1, 0, false, 0, 0, 0, storage});
++    // A Mach send right can outlive the last local mapping. Reattach to
++    // the same backing when looking the surface up from that port.
++    if (in_ram || len > (16ull << 20)) return false;
++    shm::Hold h(g->lock);
++    Surface* s = find(id);
++    if (!s || s->ram_len != len || (create && s->storage)) return false;
++    if (create) s->storage = shm::alloc(len + kStatePage);
++    if (!s->storage) return false;
++    const uint64_t addr = vm::round_up(reinterpret_cast<uintptr_t>(s->storage));
++    g_local.push_back({id, addr, len, 1, 0, false, 0});
 +    *out = g_local.back();
 +    return true;
 +  }
    int fd = -1;
    uint64_t ram_size = 0;
    if (in_ram) {
-@@ -820,6 +833,11 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
- 
- // Lets go of one reference to the mapping. A request's (pages_for_gpu) goes once: where the guest
- // let go too often and took it, registration_done finds none, and takes no other's.
-+void release_mapping(const Local& l) {
-+  if (l.storage) shm::free(l.storage);
-+  else vm::release(l.addr, l.len);
-+}
-+
- bool detach(uint32_t id, bool request = false) {
-   std::lock_guard<std::mutex> hold(g_local_lock);
-   for (size_t i = 0; i < g_local.size(); ++i) {
-@@ -828,7 +846,7 @@ bool detach(uint32_t id, bool request = false) {
+@@ -828,7 +845,7 @@ bool detach(uint32_t id, bool request = false) {
      --l.refs;
      if (request || l.refs < l.requests) --l.requests;
      if (l.refs > 0 || l.busy > 0) return true;
 -    vm::release(g_local[i].addr, g_local[i].len);
-+    release_mapping(g_local[i]);
++    if (!embedded_owner) vm::release(g_local[i].addr, g_local[i].len);
      g_local.erase(g_local.begin() + static_cast<long>(i));
      return true;
    }
-@@ -856,7 +874,7 @@ void unpin_local(uint32_t id) {
+@@ -856,7 +873,7 @@ void unpin_local(uint32_t id) {
      if (g_local[i].id != id) continue;
      if (g_local[i].busy > 0) --g_local[i].busy;
      if (g_local[i].refs <= 0 && g_local[i].busy == 0) {
 -      vm::release(g_local[i].addr, g_local[i].len);
-+      release_mapping(g_local[i]);
++      if (!embedded_owner) vm::release(g_local[i].addr, g_local[i].len);
        g_local.erase(g_local.begin() + static_cast<long>(i));
      }
      return;
-@@ -1041,6 +1059,7 @@ void drop_global(uint32_t id, bool counted = false) {
+@@ -1000,6 +1017,7 @@ void return_uses(uint32_t id, bool in_ram, uint64_t ram_at, uint64_t uses) {
+ // Lets go of one reference; `counted`: one that count_holder counted.
+ void drop_global(uint32_t id, bool counted = false) {
+   shm::QuiesceGuard quiesce;
++  void* storage = nullptr;
+   bool gone = false, in_ram = false, texture = false;
+   uint64_t uses = 0, ram_at = 0, event = 0;
+   uint32_t released_gpu = 0;
+@@ -1016,6 +1034,7 @@ void drop_global(uint32_t id, bool counted = false) {
+       --s->refs;
+     } else if (s) {
+       gone = true;
++      storage = std::exchange(s->storage, nullptr);
+       event = std::exchange(s->event, 0);
+       s->named = false;
+       if (s->crowded)  // cells that stayed for their uses, which go with the surface
+@@ -1041,6 +1060,10 @@ void drop_global(uint32_t id, bool counted = false) {
    // block. Its last port may be released by a different process.
    if (texture) gpu::surface_gone(id);
    if (event) gpu::event_port_gone(event);
-+  if (embedded_owner) return;
++  if (embedded_owner) {
++    shm::free(storage);
++    return;
++  }
    {
      char aux[path::kMax + 64];
      kv_file_of(id, aux, sizeof aux);
-@@ -1493,6 +1512,23 @@ void init() {
+@@ -1493,6 +1516,23 @@ void init() {
    g->next_id = 1;
  }
  
@@ -116,7 +127,7 @@ index 65ea223..72f762c 100644
  // How many refused creates this process has logged: allocation failures, and the compressed
  // formats WebKit is expected to retry as linear, each with a limit of its own. A new process
  // (fork, spawn, exec) starts again at 0.
-@@ -1625,7 +1661,7 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
+@@ -1625,7 +1665,7 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
        uint64_t ram_size = 0, ram_at = 0;
        const uint64_t ram_len = kStatePage + p.alloc_size;
        bool polling = false;
