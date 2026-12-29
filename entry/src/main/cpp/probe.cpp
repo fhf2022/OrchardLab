@@ -19,6 +19,8 @@
 #include <mutex>
 #include <string>
 
+extern "C" unsigned long orchard_abi(const volatile unsigned long*);
+
 namespace {
 std::mutex addressMutex;
 struct Report {
@@ -182,6 +184,28 @@ void sharedPage(const Report& r, size_t page)
     r.check("fork", ok, error, "fork + COW + MAP_SHARED");
 }
 
+void authenticatedReturn(const Report& r)
+{
+    // Only call the signed fixture when the CPU advertises address
+    // authentication. Leave the system's authentication settings intact.
+    const pid_t test = fork();
+    if (test == 0) {
+        volatile unsigned long pair[] = {17, 25};
+        if (orchard_abi(pair) != 43) _exit(1);
+        pair[0] = 1000;
+        _exit(orchard_abi(pair) == 1026 ? 0 : 2);
+    }
+    int status = 0;
+    int error = test < 0 ? errno : 0;
+    pid_t done = -1;
+    if (test > 0) {
+        do { done = waitpid(test, &status, 0); } while (done < 0 && errno == EINTR);
+        if (done < 0) error = errno;
+    }
+    r.check("authreturn", test > 0 && done == test && WIFEXITED(status) && !WEXITSTATUS(status),
+            error, "PACIB · BL · RETAB");
+}
+
 void inspect(const Report& r)
 {
     const auto page = sysconf(_SC_PAGESIZE);
@@ -198,6 +222,7 @@ void inspect(const Report& r)
     if (page > 0) sharedPage(r, page);
     // Availability only. No filtering of the host and no change to PAC settings.
     if (hw & HWCAP_PACA) {
+        authenticatedReturn(r);
         const auto mask = prctl(61 /* PR_PAC_GET_ENABLED_KEYS */, 0, 0, 0, 0);
         const int error = errno;
         r.sendLine("info|pac|" + (mask < 0 ? "query errno=" + std::to_string(error) : "mask=" + std::to_string(mask)));

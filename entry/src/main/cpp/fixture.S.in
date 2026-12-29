@@ -38,4 +38,12 @@ orchard_enter_main:
     ldp x28, x30, [sp], #16
     ret
 .size orchard_enter_main, . - orchard_enter_main
+
+.balign 16
+.global orchard_abi
+.hidden orchard_abi
+.type orchard_abi, %function
+orchard_abi:
+.incbin "@RETURN_TEXT@"
+.size orchard_abi, . - orchard_abi
 .section .note.GNU-stack,"",@progbits

@@ -115,7 +115,7 @@ $checks = @('page','abi','atomics','self','macho','invalid','mapped','overlap',
     'exclude','allocate','release','compact','replay','large','reclaim','samecode','native',
     'kernelargs','stacklimits','client','gateway','reply','guard','fork','workers','ipc','private','reaped',
     'disconnect','arena','recycle','unmap','ports','messages','rights','retry','guest','launch','badarg','imports',
-    'binding','bindguard','interactive','frames','surfaces','seeds','retired','handoff','stream')
+    'binding','bindguard','interactive','frames','surfaces','seeds','retired','handoff','stream','authreturn')
 $controls = @('fail|child|NCP=16010004','fail|address|errno=17')
 if ($RequireOriginal) {
     $checks += @('child','address','transport')

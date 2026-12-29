@@ -16,6 +16,7 @@ find_program(FIXTURE_CC clang HINTS "${LLVM_BIN}" NO_DEFAULT_PATH REQUIRED)
 find_program(FIXTURE_LD ld64.lld HINTS "${LLVM_BIN}" NO_DEFAULT_PATH REQUIRED)
 find_program(FIXTURE_READOBJ llvm-readobj HINTS "${LLVM_BIN}" NO_DEFAULT_PATH REQUIRED)
 find_program(FIXTURE_OBJCOPY llvm-objcopy HINTS "${LLVM_BIN}" NO_DEFAULT_PATH REQUIRED)
+find_program(FIXTURE_DUMP llvm-objdump HINTS "${LLVM_BIN}" NO_DEFAULT_PATH REQUIRED)
 set(SAMPLE "${CMAKE_CURRENT_BINARY_DIR}/orchard.macho")
 set(FIXTURE "${ROOT}/tests/fixture.c")
 set(SERVICE "${ROOT}/tests/service.S")
@@ -45,11 +46,22 @@ add_custom_command(OUTPUT "${GUEST}" "${GUEST_TEXT}"
   COMMAND "${CMAKE_COMMAND}" -E rm -f guest.copy
   DEPENDS "${GUEST_SOURCE}" "${GUEST_TBD}" "${ROOT}/tests/guest-abi.h" "${GUEST_CHECK}"
   BYPRODUCTS guest.o VERBATIM)
+set(RETURN_SOURCE "${ROOT}/tests/arm64e.c")
+set(RETURN_TEXT "${CMAKE_CURRENT_BINARY_DIR}/return.text")
+set(RETURN_CHECK "${CMAKE_CURRENT_SOURCE_DIR}/check-return.cmake")
+add_custom_command(OUTPUT "${RETURN_TEXT}"
+  COMMAND "${FIXTURE_CC}" -target arm64e-apple-ios16.0 -ffreestanding -O2 -mbranch-protection=pac-ret+b-key
+          -c "${RETURN_SOURCE}" -o return.o
+  COMMAND "${FIXTURE_LD}" -arch arm64e -platform_version ios 16.0 16.0 -e _orchard_abi -o return.macho return.o
+  COMMAND "${CMAKE_COMMAND}" "-DREADOBJ=${FIXTURE_READOBJ}" "-DDUMP=${FIXTURE_DUMP}" -P "${RETURN_CHECK}"
+  COMMAND "${FIXTURE_OBJCOPY}" --dump-section "__TEXT,__text=return.text" return.macho return.copy
+  COMMAND "${CMAKE_COMMAND}" -E rm -f return.copy
+  DEPENDS "${RETURN_SOURCE}" "${RETURN_CHECK}" BYPRODUCTS return.o return.macho VERBATIM)
 configure_file(fixture.S.in fixture.S @ONLY)
-add_custom_target(fixture_data DEPENDS "${SAMPLE}" "${GUEST}" "${GUEST_TEXT}")
+add_custom_target(fixture_data DEPENDS "${SAMPLE}" "${GUEST}" "${GUEST_TEXT}" "${RETURN_TEXT}")
 add_dependencies(ikernel fixture_data)
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/fixture.S" TARGET_DIRECTORY ikernel
-  PROPERTIES OBJECT_DEPENDS "${SAMPLE};${GUEST};${GUEST_TEXT};${GUEST_API}")
+  PROPERTIES OBJECT_DEPENDS "${SAMPLE};${GUEST};${GUEST_TEXT};${GUEST_API};${RETURN_TEXT}")
 target_sources(ikernel PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fixture.S" layout.cpp imports.cpp surfaces.cpp)
 # Keep the guest dispatcher and assembly symbols local to this shared object.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/kernel/exports.map"
