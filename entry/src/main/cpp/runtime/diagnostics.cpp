@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "diagnostics.h"
 #include "boot.h"
+#include "resolver.h"
 #include "../layout.h"
 #include "vm.h"
 #include <cerrno>
@@ -41,6 +42,35 @@ std::vector<std::string> inspect()
         check("dyld", boot.pc && boot.sp, "arm64e · UUID + LC_UNIXTHREAD");
         check("launchd", boot.memory.count() == 13, "LC_MAIN · LC_LOAD_DYLINKER · KernelArgs");
         check("linkdeps", boot.direct.size() == 10, to_string(boot.direct.size()) + " / 10");
+        const auto& exe = boot.program.image;
+        Chains main, loader;
+        bool chains = main.read(exe) && loader.read(boot.loader.image);
+        std::vector<bool> seen(main.imports.size(), false);
+        for (const auto& site : main.sites) if (site.bind) seen[site.target] = true;
+        check("chained", chains && main.imports.size() == 707 && loader.imports.empty() &&
+            main.binds == 1025 && !loader.binds && std::count(seen.begin(), seen.end(), true) == 707,
+            to_string(main.imports.size()) + " imports · " + to_string(main.binds) + " binds");
+        check("fixups", chains && loader.sites.size() == 1837 && main.sites.size() == 2467 &&
+            loader.authenticated + main.authenticated == 1956,
+            to_string(loader.sites.size() + main.sites.size()) + " sites · " +
+            to_string(loader.authenticated + main.authenticated) + " auth");
+        Resolver resolver(cache);
+        bool dependencies = resolver.load(exe);
+        check("linkgraph", dependencies && resolver.edges == 473 && resolver.imageCount() == 56 &&
+            resolver.missingWeak == 1, to_string(resolver.imageCount()) + " libs · " +
+            to_string(resolver.edges) + " edges · " + to_string(resolver.missingWeak) + " weak absent");
+        Resolution result;
+        bool matched = dependencies && chains && resolver.resolve(exe, main, result);
+        check("resolve", matched && !result.optional && result.weak == 1 && result.symbols.size() == 707,
+            to_string(result.symbols.size()) + " / 707 · " + to_string(result.optional) + " unresolved");
+        check("linkexports", result.reexports == 603 && result.deferred == 2,
+            to_string(result.reexports) + " re-exports · " + to_string(result.deferred) + " deferred");
+        Symbol symbol;
+        check("linkscope", cache.lookup("/usr/lib/libc.dylib") == cache.lookup("/usr/lib/libSystem.B.dylib") &&
+            resolver.lookup("/usr/lib/libc.dylib", "_getpid", symbol) == Match::Found &&
+            symbol.provider == cache.lookup("/usr/lib/system/libsystem_kernel.dylib") &&
+            resolver.lookup("/usr/lib/libSystem.B.dylib", "_OrchardMissing", symbol) == Match::Missing &&
+            resolver.lookup("/missing", "_getpid", symbol) == Match::Missing, "alias · 2 negative");
     }
     cache.images.clear();
     check("cachefree", cache.memory.clear() &&

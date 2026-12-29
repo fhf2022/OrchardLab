@@ -2,7 +2,7 @@
 import orchard from 'liborchard.so';
 import { deviceInfo } from '@kit.BasicServicesKit';
 
-const runtimeKeys: string[] = ['runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree', 'dyld', 'launchd', 'linkdeps'];
+const runtimeKeys: string[] = ['runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree', 'dyld', 'launchd', 'linkdeps', 'chained', 'fixups', 'linkgraph', 'resolve', 'linkexports', 'linkscope'];
 const labels: Map<string, string> = new Map<string, string>([
   ['support', 'AbilityKit 子进程能力查询'], ['library', '当前进程加载核心库'],
   ['image', '主程序地址预留'], ['stack', '主线程栈地址预留'], ['cache', '共享缓存区抽样'],
@@ -40,6 +40,12 @@ const labels: Map<string, string> = new Map<string, string>([
   ['dyld', '独立与缓存动态链接器的身份和入口'],
   ['launchd', '主程序、动态链接器和启动栈'],
   ['linkdeps', '主程序依赖库与导出表'],
+  ['chained', '导入表和绑定位置'],
+  ['fixups', '两份独立镜像的链式修正记录'],
+  ['linkgraph', '传递依赖与缺失的弱依赖'],
+  ['resolve', '主程序导入的符号地址'],
+  ['linkexports', '转导出与待执行的解析函数'],
+  ['linkscope', '库别名与缺失符号拒绝'],
   ['gueststack', '来宾栈与宿主栈切换'],
   ['processes', '来宾进程号与父进程号'], ['unbound', '退出后清除进程映射'],
   ['ports', '独立任务与跨任务发送权'], ['messages', '同名端口隔离与完整接收'],
@@ -213,7 +219,7 @@ struct Index {
       this.note = (host ? 'AbilityKit 子进程不可用。' : '') +
         (conflict ? '原定 92 GiB 地址区间有冲突。' : '') +
         (this.ready ? (noImage ? '已验证 POSIX 进程复制和 68 GiB 连续虚拟地址预留。' :
-          '已只读映射 82 个缓存文件，索引 4,766 个镜像。') : '');
+          '缓存内 4,766 个镜像可读，已找到 launchd 的 707 个导入符号。') : '');
       controls.forEach((r: Result) => { r.state = 'control'; });
       this.rows = issues.concat(controls, items.filter((r: Result) => r.state === 'ok' || r.state === 'info'));
       this.expanded = !this.ready;
@@ -357,7 +363,7 @@ struct Index {
           Row() {
             Text('果园实验室').fontColor('#133D33').fontSize(26).fontWeight(FontWeight.Bold)
             Blank()
-            Text('P15').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+            Text('P16').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
           }.width('100%')
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}  ·  原生 HAP`)
             .fontSize(14).fontColor('#536963')

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "cache.h"
+#include "trie.h"
 #include "macho.h"
 #include "vm.h"
 #include <array>
@@ -83,6 +84,18 @@ bool Cache::loadFile(int dir, const std::string& name, Bytes record)
     return true;
 }
 
+uint64_t Cache::lookup(std::string_view name) const
+{
+    auto pos = images.find(name);
+    if (pos != images.end()) return pos->second;
+    Bytes value;
+    uint64_t index = 0;
+    size_t at = 0;
+    if (terminal(paths, name, value) != Match::Found || !number(value, at, index) ||
+        index >= ordinals.size()) return 0;
+    return ordinals[index];
+}
+
 bool Cache::index(Bytes h)
 {
     using namespace idroid::macho;
@@ -90,12 +103,21 @@ bool Cache::index(Bytes h)
     auto begin = h.u32(448), count = h.u32(452);
     if (!count || count > 16384 || !h.contains(begin, 32 * count)) return false;
     images.reserve(count);
+    ordinals.reserve(count);
+    paths = memory.view(h.u64(264), h.u64(272));
+    if (!paths) return false;
     for (uint32_t i = 0; i < count; ++i) {
         const auto row = h.slice(begin + 32 * i, 32);
         const auto address = row.u64(0);
         const auto path = h.string(row.u32(24));
         const auto header = memory.view(address, kHeaderSize, 5);
         if (!path.starts_with('/') || !header || !images.emplace(path, address).second) return false;
+        Bytes value;
+        uint64_t numberInTrie = 0;
+        size_t at = 0;
+        if (terminal(paths, path, value) != Match::Found || !number(value, at, numberInTrie) ||
+            numberInTrie != i) return false;
+        ordinals.push_back(address);
         const auto mh = parse_header(header.data);
         if (mh.magic != kMagic64 || mh.cputype != kCpuTypeArm64 || (mh.cpusubtype & 0xffffff) != 2 ||
             mh.filetype != (address == dyld ? 7u : 6u) || !mh.ncmds || mh.sizeofcmds > 256 * 1024 ||

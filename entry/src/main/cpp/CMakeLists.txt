@@ -10,6 +10,7 @@ target_include_directories(orchard PRIVATE "${ROOT}/tests")
 target_link_libraries(orchard PRIVATE libace_napi.z.so child_process hilog_ndk.z native_buffer native_window)
 add_subdirectory("${ROOT}/vendor/idroid" kernel)
 target_sources(ikernel PRIVATE probe.cpp runtime/mapping.cpp runtime/cache.cpp runtime/image.cpp runtime/boot.cpp
+    runtime/trie.cpp runtime/chains.cpp runtime/resolver.cpp
     runtime/diagnostics.cpp)
 # Compile only our small freestanding fixture. No Apple SDK, firmware or device tools.
 get_filename_component(LLVM_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)

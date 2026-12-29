@@ -20,12 +20,11 @@ struct Cache {
     int error = 0;
     std::string step;
     bool load(int dir);
-    uint64_t lookup(std::string_view name) const {
-        auto pos = images.find(name);
-        return pos == images.end() ? 0 : pos->second;
-    }
+    uint64_t lookup(std::string_view name) const;
 private:
     uint64_t cursor = 0;
+    Bytes paths;
+    std::vector<uint64_t> ordinals;
     bool loadFile(int dir, const std::string& name, Bytes record);
     bool index(Bytes header);
 };
