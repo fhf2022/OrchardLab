@@ -11,6 +11,7 @@ const labels: Map<string, string> = new Map<string, string>([
   ['kernelargs', '启动栈参数与对齐'], ['stacklimits', '非法启动栈参数拒绝'],
   ['guest', 'iOS 专用样本的静态入口'], ['launch', '17 + 25 和 123 + 456 的运行结果'],
   ['badarg', '非数字参数拒绝'],
+  ['imports', 'iOS 入口调用 BSD 与 Mach 时间函数'],
   ['client', '直接调用样本的指令比对'], ['gateway', 'ARM64 寄存器与条件标志'],
   ['reply', '直接分发结果读回'], ['guard', '越界及未支持的服务拒绝'],
   ['workers', '同时启动两个工作进程'], ['ipc', '交替处理跨进程请求'],

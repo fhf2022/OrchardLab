@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "direct.h"
+#include "guest-abi.h"
+#include "gen/trap_names.inc"
 #include "commpage.h"
 #include "shm.h"
 #include "ipc.h"
@@ -16,7 +18,9 @@
 namespace orchard {
 namespace {
 using namespace direct;
-constexpr unsigned services = 5;
+constexpr unsigned services = 7;
+constexpr uint64_t bsdClock = idroid::gen::B_gettimeofday;
+constexpr uint64_t machScale = -static_cast<int64_t>(idroid::gen::M_mach_timebase_info_trap);
 constexpr int earlyCode = 42;
 constexpr uint64_t parentTag = 0x6f720000;
 constexpr uintptr_t tagAddress = output + sizeof(Reply);
@@ -89,12 +93,40 @@ void request(Call* call)
     memcpy(reinterpret_cast<void*>(output), &p.data, sizeof p.data);
 }
 
+// Only the fixed reply area is visible to the broker. An iOS caller's stack
+// pointer stays local to the client, even when both clients use the same VA.
+int readClock(GuestTime* time, void* zone)
+{
+    if (!time || zone) return -1;
+    Call call{output, 0, bsdClock, 0};
+    request(&call);
+    if (call.x0 || (call.flags & (1ull << 29))) return -1;
+    memcpy(time, reinterpret_cast<const void*>(output), sizeof *time);
+    return 0;
+}
+int readScale(GuestTimebase* scale)
+{
+    if (!scale) return -1;
+    Call call{output + offsetof(Reply, ratio), 0, machScale, 0};
+    request(&call);
+    if (call.x0) return -1;
+    memcpy(scale, reinterpret_cast<const void*>(output + offsetof(Reply, ratio)), sizeof *scale);
+    return 0;
+}
+struct GuestApi {
+    decltype(&readClock) clock;
+    decltype(&readScale) scale;
+};
+static_assert(sizeof(GuestTime) == 16 && sizeof(GuestTimebase) == 8 && offsetof(GuestApi, scale) == 8);
+extern "C" int orchard_enter_main(int, const char* const*, const char* const*, const char* const*, const GuestApi*);
+
 int enterMain(uintptr_t sp)
 {
     const auto* p = reinterpret_cast<const uintptr_t*>(sp);
     if (p[0] != idroid::vm::kGuestLo || p[1] != 3 || p[5] || p[7] || p[9]) return -2;
     const auto* argv = reinterpret_cast<const char* const*>(p + 2);
-    return orchard_guest_main(3, argv, argv + 4, argv + 6);
+    const GuestApi imports{readClock, readScale};
+    return orchard_enter_main(static_cast<int>(p[1]), argv, argv + 4, argv + 6, &imports);
 }
 
 [[noreturn]] void runClient(int fd, unsigned index, Slot* slot, const GuestLaunch& launch)
@@ -104,10 +136,12 @@ int enterMain(uintptr_t sp)
     auto* tag = reinterpret_cast<volatile uint64_t*>(tagAddress);
     if (*tag != parentTag) _exit(11);
     *tag = parentTag + index + 1;
-    guestValue = enterMain(launch.stacks[index]);
-    guestInvalid = enterMain(launch.stacks[2]);
     auto* data = reinterpret_cast<void*>(output);
     memset(data, 0x41 + index, sizeof(Reply));
+    guestInvalid = enterMain(launch.stacks[2]);
+    if (guestInvalid != -1 || sequence) _exit(14);
+    guestValue = enterMain(launch.stacks[index]);
+    if (guestValue < 0 || sequence != 2) _exit(15);
     const auto status = orchard_services(data, request);
     if (status) _exit(20 + status);
     Reply reply{};
@@ -212,9 +246,17 @@ WorkerResult testWorkers(bool earlyExit, const GuestLaunch& launch)
                 result.error = EPROTO;
                 break;
             }
-            if (n == 1) result.values[i] = p.value;
+            if (n == 3) result.values[i] = p.value;
             if (p.value != result.values[i] || p.invalid != -1) { result.error = EPROTO; break; }
             if (i == 1 && n == 1) result.rejectedInput = true;
+            if (n <= 2) {
+                if (p.call.x16 != (n == 1 ? bsdClock : machScale) || p.call.x1 ||
+                    p.call.x0 != (n == 1 ? output : output + offsetof(Reply, ratio))) {
+                    result.error = EPROTO;
+                    break;
+                }
+                ++result.imports;
+            }
             memcpy(data, &p.data, sizeof p.data);
             serve(&p.call);
             memcpy(&p.data, data, sizeof p.data);

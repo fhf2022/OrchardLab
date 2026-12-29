@@ -58,6 +58,7 @@ struct WorkerResult {
     bool rightsReleased = false;
     unsigned messages = 0;
     unsigned retries = 0;
+    unsigned imports = 0;
     int values[2] = {-1, -1};
     bool rejectedInput = false;
     bool recycled = false;

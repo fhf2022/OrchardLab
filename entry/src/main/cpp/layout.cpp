@@ -464,8 +464,9 @@ CompactResult inspectCompact()
             result.workers = testWorkers(false, launch);
             if (result.workers.isolated && result.workers.released) {
                 const auto recovery = testWorkers(true, launch);
-                result.disconnect = recovery.reaped && recovery.isolated && recovery.replies == 7 &&
-                    recovery.messages == 7 && recovery.retries == 7 && recovery.recycled &&
+                result.disconnect = recovery.reaped && recovery.isolated && recovery.replies == 9 &&
+                    recovery.messages == 9 && recovery.retries == 9 && recovery.recycled &&
+                    recovery.imports == 4 && recovery.values[0] == -1 && recovery.values[1] == 579 &&
                     recovery.released && recovery.rightsReleased;
             }
         }

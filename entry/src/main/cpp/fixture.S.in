@@ -23,4 +23,18 @@ orchard_guest_main:
 .incbin "@GUEST_TEXT@"
 orchard_guest_end:
 .size orchard_guest_main, . - orchard_guest_main
+
+// x0..x3 follow main's Darwin argument convention. Our iOS code was built
+// with x28 reserved. Preserve the caller's x28 and SP across the whole call.
+.balign 16
+.global orchard_enter_main
+.hidden orchard_enter_main
+.type orchard_enter_main, %function
+orchard_enter_main:
+    stp x28, x30, [sp, #-16]!
+    mov x28, x4
+    bl orchard_guest_main
+    ldp x28, x30, [sp], #16
+    ret
+.size orchard_enter_main, . - orchard_enter_main
 .section .note.GNU-stack,"",@progbits

@@ -28,18 +28,22 @@ add_custom_command(OUTPUT "${SAMPLE}"
           -e _orchard_main -o "${SAMPLE}" fixture.o service.o
   DEPENDS "${FIXTURE}" "${SERVICE}" BYPRODUCTS fixture.o service.o VERBATIM)
 set(GUEST_SOURCE "${ROOT}/tests/guest.c")
+set(GUEST_API "${ROOT}/tests/guest-api.S")
+set_source_files_properties(workers.cpp TARGET_DIRECTORY ikernel PROPERTIES INCLUDE_DIRECTORIES "${ROOT}/tests")
 set(GUEST "${CMAKE_CURRENT_BINARY_DIR}/guest.macho")
 set(GUEST_TEXT "${CMAKE_CURRENT_BINARY_DIR}/guest.text")
 set(GUEST_CHECK "${CMAKE_CURRENT_SOURCE_DIR}/check-guest.cmake")
 # Only our own fixed, freestanding program is built here. No input file is
 # accepted from the device, the network or a configurable payload location.
 add_custom_command(OUTPUT "${GUEST}" "${GUEST_TEXT}"
-  COMMAND "${FIXTURE_CC}" -target arm64-apple-ios16.0 ${FIXTURE_FLAGS} -c "${GUEST_SOURCE}" -o guest.o
+  COMMAND "${FIXTURE_CC}" -target arm64-apple-ios16.0 ${FIXTURE_FLAGS} -ffixed-x28 -c "${GUEST_SOURCE}" -o guest.o
+  COMMAND "${FIXTURE_CC}" -target arm64-apple-ios16.0 -c "${GUEST_API}" -o guest-api.o
+  COMMAND "${FIXTURE_LD}" -arch arm64 -platform_version ios 16.0 16.0 -e _main -o "${GUEST}" guest.o guest-api.o
   COMMAND "${CMAKE_COMMAND}" "-DREADOBJ=${FIXTURE_READOBJ}" -P "${GUEST_CHECK}"
-  COMMAND "${FIXTURE_LD}" -arch arm64 -platform_version ios 16.0 16.0 -e _main -o "${GUEST}" guest.o
   COMMAND "${FIXTURE_OBJCOPY}" --dump-section "__TEXT,__text=guest.text" "${GUEST}" guest.copy
   COMMAND "${CMAKE_COMMAND}" -E rm -f guest.copy
-  DEPENDS "${GUEST_SOURCE}" "${GUEST_CHECK}" BYPRODUCTS guest.o VERBATIM)
+  DEPENDS "${GUEST_SOURCE}" "${GUEST_API}" "${ROOT}/tests/guest-abi.h" "${GUEST_CHECK}"
+  BYPRODUCTS guest.o guest-api.o VERBATIM)
 configure_file(fixture.S.in fixture.S @ONLY)
 add_custom_target(fixture_data DEPENDS "${SAMPLE}" "${GUEST}" "${GUEST_TEXT}")
 add_dependencies(ikernel fixture_data)

@@ -53,7 +53,7 @@ $checks = @('page','abi','atomics','self','macho','invalid','mapped','overlap',
     'image','stack','cache','comm','heap','bsd','mach','bounds','direct','indirect','machframe','errorframe',
     'exclude','allocate','release','compact','replay','large','reclaim','samecode','native',
     'kernelargs','stacklimits','client','gateway','reply','guard','fork','workers','ipc','private','reaped',
-    'disconnect','arena','recycle','unmap','ports','messages','rights','retry','guest','launch','badarg')
+    'disconnect','arena','recycle','unmap','ports','messages','rights','retry','guest','launch','badarg','imports')
 if ($LayoutOnly) {
     Write-Output 'Scope: fixture and handler checks only. Guest boot not tested.'
 } else {
