@@ -3,7 +3,7 @@ import orchard from 'liborchard.so';
 import { deviceInfo } from '@kit.BasicServicesKit';
 
 const labels: Map<string, string> = new Map<string, string>([
-  ['support', '原生子进程能力查询'], ['library', '当前进程加载核心库'],
+  ['support', 'AbilityKit 子进程能力查询'], ['library', '当前进程加载核心库'],
   ['image', '主程序地址预留'], ['stack', '主线程栈地址预留'], ['cache', '共享缓存区抽样'],
   ['comm', '系统共享页地址预留'], ['heap', '堆地址预留'],
   ['macho', 'Mach-O 样本解析'], ['invalid', '截断样本拒绝'],
@@ -19,9 +19,9 @@ const labels: Map<string, string> = new Map<string, string>([
   ['allocate', '普通区与堆区分配和读写'], ['release', '回收并复核地址分配表'],
   ['compact', '收窄上限后连续预留'], ['replay', '连续区内重新装载与分发'],
   ['large', '大块虚拟地址分配'], ['reclaim', '连续区释放并重新申请'],
-  ['socket', '通信通道'], ['child', '原生子进程'], ['page', '内存页大小'],
+  ['socket', '通信通道'], ['child', 'AbilityKit 原生子进程'], ['page', '内存页大小'],
   ['abi', '结构体转换'], ['atomics', '原子指令'], ['address', '连续地址预留 · 4 至 96 GiB'],
-  ['self', '本进程内存读取'], ['fork', '进程间共享页'], ['pac', '指针认证查询'],
+  ['self', '本进程内存读取'], ['fork', 'POSIX 进程复制与共享页'], ['pac', '指针认证查询'],
   ['seccomp', '系统调用通知能力'], ['transport', '报告回传'], ['worker', '检测任务']
 ]);
 
@@ -77,7 +77,9 @@ struct Index {
       const blocked = items.some((r: Result) => r.key === 'child' && r.detail === 'NCP=16010004');
       const conflict = items.some((r: Result) => r.key === 'address' && r.detail === 'errno=17');
       const compact = items.some((r: Result) => r.key === 'replay' && r.state === 'ok');
-      this.note = (blocked ? '系统未开放原生子进程。' : '') +
+      const copied = items.some((r: Result) => r.key === 'fork' && r.state === 'ok');
+      this.note = (blocked ? 'AbilityKit 子进程不可用。' : '') +
+        (copied ? 'POSIX 进程复制和共享页通过。' : '') +
         (conflict ? '原定 92 GiB 地址范围有冲突。' : '') +
         (compact ? '采用 68 GiB 连续区间后，样本装载和调用分发通过。' : '') +
         '本次未启动 iOS。';

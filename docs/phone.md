@@ -97,3 +97,9 @@ DevEco Clang 对同一份 `tests/fixture.c` 分别使用 iOS ARM64 和鸿蒙 ARM
 五轮冷启动各通过 35 项必检，原生子进程和 92 GiB 连续地址预留仍失败。该调用样本在编译时就使用显式服务入口，尚未验证一般未修改 Mach-O 的系统调用陷入。
 
 另做了常亮验证。撤掉 HDC 调试锁后，系统只剩本应用窗口的 SCREEN 锁。静置超过 600 秒，电源服务仍为 AWAKE，上次息屏时间不变。
+
+## P3.1 · 独立核对 POSIX 进程复制
+
+平行窗的[进程补丁](https://github.com/hackeris/ParallelWin/blob/a7711ff9b27ffa3bc89aa28766fc5b536a3d7389/patches/0001-harmonyos.patch#L1706)在系统托管会话内部另用 `fork()` 创建工作进程。[HiSH 的镜像工具调用](https://github.com/harmoninux/HiSH/blob/230c4b86986d97cd12e79a6b21ac764953d526ca/feature/hish_main/src/main/cpp/napi_init.cpp#L514-L538)也使用这个接口。这两条线索提示要区分 AbilityKit 多进程能力和 libc 进程复制。
+
+在本应用的签名 HAP 中直接调用标准 `fork()`。子进程修改栈上的私有标记和共享页的一个字，随即用 `_exit` 退出。父进程确认退出状态，读到共享页新值，自己的私有标记保持原值。五轮冷启动均通过 36 项必检。AbilityKit 接口依旧返回 16010004，不能由此推断 POSIX 进程复制也失败。该结论限于当前手机调试包，尚未验证长期运行和系统对后台进程的管理。

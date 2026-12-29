@@ -12,7 +12,7 @@
 
 1. **指令和调用约定。** 同源小函数的 24 条指令逐字节一致，签名宿主能消费由上游服务写入的数据。真实应用还有动态链接、线程状态和 arm64e 等条件。
 2. **地址布局。** 每个进程都希望在相同的虚拟地址找到自己的程序、栈及数据。本机已验证 [4, 72) GiB 可连续预留。两个线程仍共享同一地址空间，无法仅靠换线程隔离两个使用相同地址的程序。
-3. **进程能力。** 这台手机上 `OH_Ability_IsNativeChildProcessSupported` 返回 false，实际启动返回 16010004。华为[原生子进程接口](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/capi-native-child-process-h/)与[进程模型](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/process-model-overview/)说明了设备差异。因此不能把平板上的 ParallelWin 结果外推到这台手机。
+3. **进程能力。** 这台手机上 `OH_Ability_IsNativeChildProcessSupported` 返回 false，实际启动返回 16010004。华为[原生子进程接口](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/capi-native-child-process-h/)与[进程模型](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/process-model-overview/)说明了设备差异。另测的 POSIX `fork()` 可复制应用的进程，父子进程能交换共享页数据。这个接口没有提供 AbilityKit 的生命周期管理。
 
 ## 公开项目的证据范围
 

@@ -118,11 +118,14 @@ void sharedPage(const Report& r, size_t page)
         r.check("fork", false, errno, "");
         return;
     }
-    // The short-lived child only writes one word and exits. No nested runtime or I/O.
+    // POSIX fork is a separate capability from AbilityKit. In this multithreaded
+    // app the child only touches two words and calls async-signal-safe _exit().
     *word = 0;
+    volatile unsigned privateWord = 0x7615;
     const pid_t worker = fork();
     if (worker == 0) {
-        *word = 0x7341;
+        privateWord = 0x7341;
+        *word = privateWord;
         _exit(0);
     }
     int error = worker < 0 ? errno : 0;
@@ -132,9 +135,10 @@ void sharedPage(const Report& r, size_t page)
         do { result = waitpid(worker, &status, 0); } while (result < 0 && errno == EINTR);
         if (result < 0) error = errno;
     }
-    const bool ok = worker > 0 && result == worker && WIFEXITED(status) && WEXITSTATUS(status) == 0 && *word == 0x7341;
+    const bool ok = worker > 0 && result == worker && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
+        *word == 0x7341 && privateWord == 0x7615;
     munmap(const_cast<unsigned*>(word), page);
-    r.check("fork", ok, error, "fork + MAP_SHARED");
+    r.check("fork", ok, error, "fork + COW + MAP_SHARED");
 }
 
 void inspect(const Report& r)
@@ -150,7 +154,7 @@ void inspect(const Report& r)
     const auto bytes = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
     const int readError = bytes < 0 ? errno : 0;
     r.check("self", bytes == sizeof dest && source == dest, readError, "process_vm_readv");
-    if (r.fd >= 0 && page > 0) sharedPage(r, page);
+    if (page > 0) sharedPage(r, page);
     // Availability only. No filtering of the host and no change to PAC settings.
     if (hw & HWCAP_PACA) {
         const auto mask = prctl(61 /* PR_PAC_GET_ENABLED_KEYS */, 0, 0, 0, 0);

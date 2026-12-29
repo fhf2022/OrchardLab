@@ -49,11 +49,11 @@ function Invoke-OrchardCheck {
 $checks = @('page','abi','atomics','self','macho','invalid','mapped','overlap',
     'image','stack','cache','comm','heap','bsd','mach','bounds','direct','indirect','machframe','errorframe',
     'exclude','allocate','release','compact','replay','large','reclaim','samecode','native',
-    'kernelargs','stacklimits','client','gateway','reply','guard')
+    'kernelargs','stacklimits','client','gateway','reply','guard','fork')
 if ($LayoutOnly) {
     Write-Output 'Scope: fixture and handler checks only. Guest boot not tested.'
 } else {
-    $checks += @('child','address','fork','transport')
+    $checks += @('child','address','transport')
 }
 for ($run = 1; $run -le $Runs; ++$run) {
     $report = @(Invoke-OrchardCheck)

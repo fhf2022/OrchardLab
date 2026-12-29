@@ -12,7 +12,7 @@ Windows 上安装 DevEco Studio 和 Git 后，在项目根目录用 PowerShell 7
 
 ## P1 · 原生手机测试
 
-目前可以在鸿蒙手机上运行原生检查。所测手机报告不支持 Native 子进程。上游预设的 92 GiB 连续区间与宿主有冲突，收窄至 68 GiB 后，连续预留和样本装载通过。[真机记录](docs/phone.md) 列出了各项结果。尚未启动 iOS。
+目前可以在鸿蒙手机上运行原生检查。这台手机关闭了 AbilityKit 的 Native Child Process 接口，标准 POSIX `fork()` 的写时复制和共享页测试通过。上游预设的 92 GiB 连续区间与宿主有冲突，收窄至 68 GiB 后，连续预留和样本装载通过。[真机记录](docs/phone.md) 列出了各项结果。尚未启动 iOS。
 
 1. 运行 `./scripts/prepare.ps1` 生成本地工程配置。使用已有的 DevEco Studio 或 DevEco CLI 为本工程配置手机调试签名。
 2. 运行 `./scripts/build.ps1`，自动检查包类型、ARM64 库、子进程导出入口和依赖。没有签名配置时可生成未签名包进行离线检查。
