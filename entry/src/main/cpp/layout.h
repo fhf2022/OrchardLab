@@ -69,10 +69,14 @@ struct WorkerResult {
     bool reaped = false;
     int error = 0;
 };
+enum class TimeImport { Clock, Scale };
 struct GuestLaunch {
     uintptr_t stacks[3]{};
     size_t codeBytes = 0;
+    TimeImport imports[2]{};
 };
+bool bindTimeImports(std::span<const uint8_t> file, uint64_t codeEnd, TimeImport (&imports)[2]);
+bool testImportErrors(std::span<const uint8_t> file, uint64_t codeEnd);
 WorkerResult testWorkers(bool earlyExit, const GuestLaunch& launch);
 
 struct CompactResult {
@@ -81,6 +85,8 @@ struct CompactResult {
     bool large = false;
     bool released = false;
     size_t guestBytes = 0;
+    bool bindChecks = false;
+    bool scaleFirst = false;
     WorkerResult workers;
     bool disconnect = false;
     int error = 0;

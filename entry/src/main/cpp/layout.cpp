@@ -375,12 +375,16 @@ static int loadData(Bytes data, const Image& image, bool& checkedZeroFill)
     return 0;
 }
 
-static int prepareGuest(GuestLaunch& launch)
+static int prepareGuest(GuestLaunch& launch, bool& bindChecks)
 {
     const Bytes data(guest_image, reinterpret_cast<uintptr_t>(guest_image_end) -
                                   reinterpret_cast<uintptr_t>(guest_image));
     Image image;
-    if (!decode(data, image) || image.serviceBytes || image.count != 2) return ENOEXEC;
+    if (!decode(data, image) || image.serviceBytes || image.count != 4) return ENOEXEC;
+    const auto codeEnd = image.codeOffset + image.codeBytes;
+    if (!bindTimeImports(data, codeEnd, launch.imports)) return ENOEXEC;
+    bindChecks = testImportErrors(data, codeEnd);
+    if (!bindChecks) return EPROTO;
     bool zeroFill = false;
     if (int error = loadData(data, image, zeroFill)) return error;
     // LC_MAIN identifies the exact function compiled only for iOS. Always
@@ -458,7 +462,8 @@ CompactResult inspectCompact()
             data.machFrame && data.errorFrame && data.stackArgs && data.stackLimits && data.nativeResult &&
             data.serviceData && data.serviceGuard;
         GuestLaunch launch;
-        if (result.layout) result.error = prepareGuest(launch);
+        if (result.layout) result.error = prepareGuest(launch, result.bindChecks);
+        result.scaleFirst = launch.imports[0] == TimeImport::Scale;
         result.guestBytes = launch.codeBytes;
         if (result.guestBytes) {
             result.workers = testWorkers(false, launch);

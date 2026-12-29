@@ -111,6 +111,9 @@ void addressSpace(const Report& r)
             const auto& workers = compact.workers;
             r.check("guest", compact.guestBytes != 0, compact.error,
                     "LC_MAIN · " + std::to_string(compact.guestBytes) + " B");
+            r.check("binding", compact.guestBytes != 0, compact.error, compact.scaleFirst ?
+                "Mach → BSD" : "BSD → Mach");
+            r.check("bindguard", compact.bindChecks, compact.error, "4 / 4");
             r.check("launch", workers.values[0] == 42 && workers.values[1] == 579, workers.error,
                     std::to_string(workers.values[0]) + " / " + std::to_string(workers.values[1]));
             r.check("badarg", workers.rejectedInput, workers.error, "19x → -1");

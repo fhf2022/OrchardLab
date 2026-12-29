@@ -29,6 +29,7 @@ add_custom_command(OUTPUT "${SAMPLE}"
   DEPENDS "${FIXTURE}" "${SERVICE}" BYPRODUCTS fixture.o service.o VERBATIM)
 set(GUEST_SOURCE "${ROOT}/tests/guest.c")
 set(GUEST_API "${ROOT}/tests/guest-api.S")
+set(GUEST_TBD "${ROOT}/tests/OrchardTime.tbd")
 set_source_files_properties(workers.cpp TARGET_DIRECTORY ikernel PROPERTIES INCLUDE_DIRECTORIES "${ROOT}/tests")
 set(GUEST "${CMAKE_CURRENT_BINARY_DIR}/guest.macho")
 set(GUEST_TEXT "${CMAKE_CURRENT_BINARY_DIR}/guest.text")
@@ -37,19 +38,18 @@ set(GUEST_CHECK "${CMAKE_CURRENT_SOURCE_DIR}/check-guest.cmake")
 # accepted from the device, the network or a configurable payload location.
 add_custom_command(OUTPUT "${GUEST}" "${GUEST_TEXT}"
   COMMAND "${FIXTURE_CC}" -target arm64-apple-ios16.0 ${FIXTURE_FLAGS} -ffixed-x28 -c "${GUEST_SOURCE}" -o guest.o
-  COMMAND "${FIXTURE_CC}" -target arm64-apple-ios16.0 -c "${GUEST_API}" -o guest-api.o
-  COMMAND "${FIXTURE_LD}" -arch arm64 -platform_version ios 16.0 16.0 -e _main -o "${GUEST}" guest.o guest-api.o
+  COMMAND "${FIXTURE_LD}" -arch arm64 -platform_version ios 16.0 16.0 -e _main -o "${GUEST}" guest.o "${GUEST_TBD}"
   COMMAND "${CMAKE_COMMAND}" "-DREADOBJ=${FIXTURE_READOBJ}" -P "${GUEST_CHECK}"
   COMMAND "${FIXTURE_OBJCOPY}" --dump-section "__TEXT,__text=guest.text" "${GUEST}" guest.copy
   COMMAND "${CMAKE_COMMAND}" -E rm -f guest.copy
-  DEPENDS "${GUEST_SOURCE}" "${GUEST_API}" "${ROOT}/tests/guest-abi.h" "${GUEST_CHECK}"
-  BYPRODUCTS guest.o guest-api.o VERBATIM)
+  DEPENDS "${GUEST_SOURCE}" "${GUEST_TBD}" "${ROOT}/tests/guest-abi.h" "${GUEST_CHECK}"
+  BYPRODUCTS guest.o VERBATIM)
 configure_file(fixture.S.in fixture.S @ONLY)
 add_custom_target(fixture_data DEPENDS "${SAMPLE}" "${GUEST}" "${GUEST_TEXT}")
 add_dependencies(ikernel fixture_data)
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/fixture.S" TARGET_DIRECTORY ikernel
-  PROPERTIES OBJECT_DEPENDS "${SAMPLE};${GUEST};${GUEST_TEXT}")
-target_sources(ikernel PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fixture.S" layout.cpp)
+  PROPERTIES OBJECT_DEPENDS "${SAMPLE};${GUEST};${GUEST_TEXT};${GUEST_API}")
+target_sources(ikernel PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fixture.S" layout.cpp imports.cpp)
 # Keep the guest dispatcher and assembly symbols local to this shared object.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/kernel/exports.map"
   "{ global: OrchardProbe; OrchardHostCheck; local: *; };\n")

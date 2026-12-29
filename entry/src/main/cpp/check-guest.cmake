@@ -8,10 +8,8 @@ if(NOT relocs MATCHES "Format: Mach-O arm64" OR
    NOT refs STREQUAL "ARM64_RELOC_BRANCH26 0 _gettimeofday;ARM64_RELOC_BRANCH26 0 _mach_timebase_info")
   message(FATAL_ERROR "Unexpected iOS sample dependency: ${refs}")
 endif()
-foreach(file guest-api.o guest.macho)
-  execute_process(COMMAND "${READOBJ}" --relocations "${file}"
-                  OUTPUT_VARIABLE relocs COMMAND_ERROR_IS_FATAL ANY)
-  if(NOT relocs MATCHES "Format: Mach-O arm64" OR NOT relocs MATCHES "Relocations \\[[ \r\n\t]*\\]")
-    message(FATAL_ERROR "Unexpected relocation in ${file}")
-  endif()
-endforeach()
+execute_process(COMMAND "${READOBJ}" --relocations guest.macho
+                OUTPUT_VARIABLE relocs COMMAND_ERROR_IS_FATAL ANY)
+if(NOT relocs MATCHES "Format: Mach-O arm64" OR NOT relocs MATCHES "Relocations \\[[ \r\n\t]*\\]")
+  message(FATAL_ERROR "Unexpected relocation in guest.macho")
+endif()

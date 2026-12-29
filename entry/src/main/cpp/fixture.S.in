@@ -23,6 +23,7 @@ orchard_guest_main:
 .incbin "@GUEST_TEXT@"
 orchard_guest_end:
 .size orchard_guest_main, . - orchard_guest_main
+#include "@GUEST_API@"
 
 // x0..x3 follow main's Darwin argument convention. Our iOS code was built
 // with x28 reserved. Preserve the caller's x28 and SP across the whole call.

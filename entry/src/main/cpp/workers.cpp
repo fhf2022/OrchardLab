@@ -113,19 +113,21 @@ int readScale(GuestTimebase* scale)
     memcpy(scale, reinterpret_cast<const void*>(output + offsetof(Reply, ratio)), sizeof *scale);
     return 0;
 }
-struct GuestApi {
-    decltype(&readClock) clock;
-    decltype(&readScale) scale;
-};
-static_assert(sizeof(GuestTime) == 16 && sizeof(GuestTimebase) == 8 && offsetof(GuestApi, scale) == 8);
+struct GuestApi { uintptr_t slots[2]; };
+static_assert(sizeof(GuestTime) == 16 && sizeof(GuestTimebase) == 8 && sizeof(GuestApi) == 16);
 extern "C" int orchard_enter_main(int, const char* const*, const char* const*, const char* const*, const GuestApi*);
 
-int enterMain(uintptr_t sp)
+int enterMain(const GuestLaunch& launch, unsigned index)
 {
+    const auto sp = launch.stacks[index];
     const auto* p = reinterpret_cast<const uintptr_t*>(sp);
     if (p[0] != idroid::vm::kGuestLo || p[1] != 3 || p[5] || p[7] || p[9]) return -2;
     const auto* argv = reinterpret_cast<const char* const*>(p + 2);
-    const GuestApi imports{readClock, readScale};
+    GuestApi imports{};
+    for (unsigned i = 0; i < 2; ++i) {
+        imports.slots[i] = launch.imports[i] == TimeImport::Clock ?
+            reinterpret_cast<uintptr_t>(&readClock) : reinterpret_cast<uintptr_t>(&readScale);
+    }
     return orchard_enter_main(static_cast<int>(p[1]), argv, argv + 4, argv + 6, &imports);
 }
 
@@ -138,9 +140,9 @@ int enterMain(uintptr_t sp)
     *tag = parentTag + index + 1;
     auto* data = reinterpret_cast<void*>(output);
     memset(data, 0x41 + index, sizeof(Reply));
-    guestInvalid = enterMain(launch.stacks[2]);
+    guestInvalid = enterMain(launch, 2);
     if (guestInvalid != -1 || sequence) _exit(14);
-    guestValue = enterMain(launch.stacks[index]);
+    guestValue = enterMain(launch, index);
     if (guestValue < 0 || sequence != 2) _exit(15);
     const auto status = orchard_services(data, request);
     if (status) _exit(20 + status);
