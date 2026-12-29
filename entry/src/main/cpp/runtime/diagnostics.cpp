@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "diagnostics.h"
-#include "cache.h"
+#include "boot.h"
 #include "../layout.h"
 #include "vm.h"
 #include <cerrno>
@@ -34,6 +34,14 @@ std::vector<std::string> inspect()
         !cache.memory.view(kSharedRegionBase - 1, 1) && !cache.memory.view(cache.dynamic - 1, 2) &&
         !cache.memory.view(kSharedRegionBase + cache.size, 1) && !cache.memory.view(UINT64_MAX, 8) &&
         cache.memory.view(cache.dynamic, kPage).u64(0) == 0, "EEXIST · 4 bounds");
+    Boot boot;
+    if (auto problem = boot.prepare(directory.fd, cache)) {
+        check("dyld", false, problem);
+    } else {
+        check("dyld", boot.pc && boot.sp, "arm64e · UUID + LC_UNIXTHREAD");
+        check("launchd", boot.memory.count() == 13, "LC_MAIN · LC_LOAD_DYLINKER · KernelArgs");
+        check("linkdeps", boot.direct.size() == 10, to_string(boot.direct.size()) + " / 10");
+    }
     cache.images.clear();
     check("cachefree", cache.memory.clear() &&
         !testReservation({kSharedRegionBase, cache.size, "", ""}),
