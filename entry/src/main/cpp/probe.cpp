@@ -66,6 +66,8 @@ void addressSpace(const Report& r)
         r.check("mapped", layout.loaded, layout.error, "5 regions · readback + BSS");
         if (layout.rejectedOverlap || !layout.error) r.check("overlap", layout.rejectedOverlap, 0, "EEXIST");
         if (layout.loaded) {
+            r.check("kernelargs", layout.stackArgs, layout.error, "argv · envp · apple");
+            r.check("stacklimits", layout.stackLimits, layout.error, "3 / 3");
             r.check("bsd", layout.bsdTime, layout.error, "gettimeofday");
             r.check("mach", layout.machTime, layout.error, "mach_timebase_info · 125/3");
             r.check("bounds", layout.bounds, layout.error, "Darwin EFAULT");

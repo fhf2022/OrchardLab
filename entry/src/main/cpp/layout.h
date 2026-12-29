@@ -27,6 +27,8 @@ struct LayoutResult {
     bool errorFrame = false;
     size_t matchedBytes = 0;
     bool nativeResult = false;
+    bool stackArgs = false;
+    bool stackLimits = false;
     int error = 0;
 };
 LayoutResult inspectLayout();

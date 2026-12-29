@@ -3,6 +3,7 @@
 #include "commpage.h"
 #include "darwin.h"
 #include "gen/trap_names.inc"
+#include "loader.h"
 #include "macho.h"
 #include "trap.h"
 #include "vm.h"
@@ -189,6 +190,42 @@ void testFrames(LayoutResult& result, uint64_t page)
     }
 }
 
+// Use the top 1 KiB of the writable page for the actual loader's KernelArgs.
+// The time service tests use separate slots at the low end of the page.
+void testStack(LayoutResult& result)
+{
+    constexpr uintptr_t lo = stackTop - 1024;
+    constexpr char executable[] = "executable_path=/orchard/check";
+    const char* args[] = {"/orchard/check", "--fixture"};
+    const char* env[] = {"LANG=C"};
+    const char* apple[] = {"th_port=0x0"};
+    const auto build = [&](uintptr_t bottom, uintptr_t top, int count) {
+        return idroid::loader::layout_stack_args(bottom, top, kGuestLo, executable,
+                                                count, args, 1, env, 1, apple);
+    };
+    auto* buffer = reinterpret_cast<uint8_t*>(lo);
+    std::array<uint8_t, 1024> original;
+    original.fill(0xa5);
+    memcpy(buffer, original.data(), original.size());
+    result.stackLimits = !build(stackTop - 32, stackTop, 2) && !build(lo, stackTop - 8, 2) &&
+        !build(lo, stackTop, -1) && !memcmp(original.data(), buffer, original.size());
+    const auto sp = build(lo, stackTop, 2);
+    uint64_t p[10]{}, tail[2]{};
+    if (sp < lo || sp > stackTop - sizeof p || sp % 16 ||
+        !idroid::trap::copy_in(p, sp, sizeof p) || p[0] != kGuestLo || p[1] != 2 ||
+        p[4] || p[6] || p[9] || (p[7] % 8) || (p[8] % 8)) return;
+    uint64_t next = sp + sizeof p;
+    auto match = [&](uint64_t ptr, const char* value) {
+        const size_t count = strlen(value) + 1;
+        if (ptr < next || ptr > stackTop - sizeof tail - count) return false;
+        next = ptr + count;
+        return memcmp(reinterpret_cast<const void*>(ptr), value, count) == 0;
+    };
+    result.stackArgs = match(p[7], executable) && match(p[2], args[0]) && match(p[3], args[1]) &&
+        match(p[5], env[0]) && match(p[8], apple[0]) &&
+        idroid::trap::copy_in(tail, stackTop - sizeof tail, sizeof tail) && !tail[0] && !tail[1];
+}
+
 // Exercise the unmodified iDroid handlers on one private page of the test stack.
 // These calls neither register a signal handler nor transfer control to Mach-O code.
 void timeServices(LayoutResult& result)
@@ -199,6 +236,7 @@ void timeServices(LayoutResult& result)
         result.error = errno;
         return;
     }
+    testStack(result);
     ucontext_t registers{};
     trap::Ctx context{&registers, nullptr};
     uint64_t args[8]{page};
@@ -372,7 +410,7 @@ CompactResult inspectCompact()
         const auto data = loadSample();
         result.error = data.error;
         result.layout = data.loaded && data.rejectedOverlap && data.bsdFrame && data.indirectFrame &&
-            data.machFrame && data.errorFrame;
+            data.machFrame && data.errorFrame && data.stackArgs && data.stackLimits && data.nativeResult;
         // A large virtual allocation only. No physical pages from this request are touched.
         const auto large = allocate(largeSize, kHeapRangeHi, block);
         result.large = large >= kHeapRangeHi && large <= kNestingStart - largeSize && large % block == 0;
