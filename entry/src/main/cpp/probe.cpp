@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "darwin.h"
+#include "vm.h"
+#include <AbilityKit/native_child_process.h>
+#include <asm/hwcap.h>
+#include <linux/seccomp.h>
+#include <sys/auxv.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <array>
+#include <cstring>
+#include <string>
+
+namespace {
+struct Report {
+    int fd;
+    void (*sink)(void*, const char*) = nullptr;
+    void* context = nullptr;
+    void sendLine(const std::string& line) const {
+        if (sink) {
+            sink(context, line.c_str());
+            return;
+        }
+        while (send(fd, line.data(), line.size(), MSG_NOSIGNAL) < 0 && errno == EINTR) {}
+    }
+    void check(const std::string& key, bool ok, int err, const std::string& label) const {
+        sendLine(std::string(ok ? "ok|" : "fail|") + key + "|" +
+            (ok ? label : err ? "errno=" + std::to_string(err) : "mismatch"));
+    }
+};
+
+// Validate the exact Darwin layout without copying the additional musl padding.
+bool darwinUsage()
+{
+    rusage sample{};
+    sample.ru_maxrss = 7;
+    sample.ru_nivcsw = 19;
+    std::array<uint64_t, 19> converted{};
+    converted[18] = 42;
+    idroid::darwin::rusage_from_linux(sample, converted.data());
+    return converted[4] == 7168 && converted[17] == 19 && converted[18] == 42;
+}
+
+int reserveRange(uintptr_t base, size_t size)
+{
+    void* start = reinterpret_cast<void*>(base);
+    // No replacement and no access. Reject kernels that treat the address as a hint.
+    void* mapping = mmap(start, size, PROT_NONE,
+        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+    if (mapping == MAP_FAILED) return errno;
+    if (munmap(mapping, size) != 0) return errno;
+    return mapping == start ? 0 : EADDRNOTAVAIL;
+}
+
+void addressSpace(const Report& r)
+{
+    using namespace idroid::vm;
+    const int error = reserveRange(kGuestLo, kGuestHiDefault - kGuestLo);
+    r.check("address", !error, error, "4–96 GiB");
+    if (error == 0) return;
+    // These non-overlapping reservations are tested and released one by one.
+    // This only measures availability. Never map over an existing host region.
+    const auto range = [&](const char* key, uintptr_t base, size_t length, const char* name) {
+        const int result = reserveRange(base, length);
+        r.check(key, result == 0, result, name);
+    };
+    range("image", kGuestLo, 16ull << 20, "16 MiB");
+    range("stack", 0x170000000ull - (8ull << 20) - kPage, (8ull << 20) + kPage, "8 MiB + guard");
+    range("cache", kSharedRegionBase, 4ull << 30, "4 GiB sample");
+    range("comm", kCommpageRo, kCommpage + kPage - kCommpageRo, "48 KiB");
+    range("heap", kHeapRangeLo, kHeapRangeHi - kHeapRangeLo, "10 GiB");
+}
+
+void sharedPage(const Report& r, size_t page)
+{
+    auto* word = static_cast<volatile unsigned*>(mmap(nullptr, page, PROT_READ | PROT_WRITE,
+        MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+    if (word == MAP_FAILED) {
+        r.check("fork", false, errno, "");
+        return;
+    }
+    // The short-lived child only writes one word and exits. No nested runtime or I/O.
+    *word = 0;
+    const pid_t worker = fork();
+    if (worker == 0) {
+        *word = 0x7341;
+        _exit(0);
+    }
+    int error = worker < 0 ? errno : 0;
+    int status = 0;
+    pid_t result = -1;
+    if (worker > 0) {
+        do { result = waitpid(worker, &status, 0); } while (result < 0 && errno == EINTR);
+        if (result < 0) error = errno;
+    }
+    const bool ok = worker > 0 && result == worker && WIFEXITED(status) && WEXITSTATUS(status) == 0 && *word == 0x7341;
+    munmap(const_cast<unsigned*>(word), page);
+    r.check("fork", ok, error, "fork + MAP_SHARED");
+}
+
+void inspect(const Report& r)
+{
+    const auto page = sysconf(_SC_PAGESIZE);
+    r.check("page", page > 0 && (idroid::vm::kPage % page == 0), 0, std::to_string(page) + " B");
+    r.check("abi", darwinUsage(), 0, "Darwin rusage · 144 B");
+    const auto hw = getauxval(AT_HWCAP);
+    r.check("atomics", (hw & HWCAP_ATOMICS) != 0, 0, "ARM64 LSE");
+    addressSpace(r);
+    uint64_t source = 0x4874, dest = 0;
+    iovec local{&dest, sizeof dest}, remote{&source, sizeof source};
+    const auto bytes = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+    const int readError = bytes < 0 ? errno : 0;
+    r.check("self", bytes == sizeof dest && source == dest, readError, "process_vm_readv");
+    if (r.fd >= 0 && page > 0) sharedPage(r, page);
+    // Availability only. No filtering of the host and no change to PAC settings.
+    if (hw & HWCAP_PACA) {
+        const auto mask = prctl(61 /* PR_PAC_GET_ENABLED_KEYS */, 0, 0, 0, 0);
+        const int error = errno;
+        r.sendLine("info|pac|" + (mask < 0 ? "query errno=" + std::to_string(error) : "mask=" + std::to_string(mask)));
+    } else {
+        r.sendLine("info|pac|PACA absent");
+    }
+    unsigned action = SECCOMP_RET_TRAP;
+    const auto rc = syscall(SYS_seccomp, SECCOMP_GET_ACTION_AVAIL, 0, &action);
+    const int queryError = errno;
+    r.sendLine("info|seccomp|" + (rc == 0 ? std::string("TRAP available") : "query errno=" + std::to_string(queryError)));
+}
+}
+
+extern "C" __attribute__((visibility("default"))) void OrchardProbe(NativeChildProcess_Args args)
+{
+    if (!args.fdList.head || args.fdList.head->fd < 0) return;
+    const Report r{args.fdList.head->fd};
+    r.sendLine("ok|child|libikernel.so");
+    inspect(r);
+    r.sendLine("done");
+}
+
+// In-process diagnostics only. Never start the guest or install signal handlers here.
+extern "C" __attribute__((visibility("default"))) void OrchardHostCheck(
+    void* context, void (*sink)(void*, const char*))
+{
+    if (!sink) return;
+    const Report r{-1, sink, context};
+    r.sendLine("ok|library|libikernel.so");
+    inspect(r);
+}

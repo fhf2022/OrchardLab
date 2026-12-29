@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+. "$PSScriptRoot\env.ps1"
+Push-Location $ProjectRoot
+try {
+    & "$PSScriptRoot\prepare.ps1"
+    Invoke-Checked ohpm.bat @('install','--cache',"$ProjectRoot\out\ohpm")
+    Invoke-Checked hvigorw.bat @('--mode','module','-p','product=default','-p','module=entry@default','-p','buildMode=debug','assembleHap','--no-daemon')
+    & "$PSScriptRoot\check-hap.ps1"
+} finally { Pop-Location }

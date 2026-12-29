@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <AbilityKit/native_child_process.h>
+#include <hilog/log.h>
+#include <napi/native_api.h>
+#include <dlfcn.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <chrono>
+#include <memory>
+#include <string>
+
+namespace {
+using Clock = std::chrono::steady_clock;
+
+struct Job {
+    napi_async_work work{};
+    napi_deferred deferred{};
+    std::string output;
+    void add(const std::string& line) {
+        OH_LOG_Print(LOG_APP, LOG_INFO, 0x3100, "OrchardLab", "%{public}s", line.c_str());
+        output += line + "\n";
+    }
+};
+
+void inspectLocal(Job& job)
+{
+    using Check = void (*)(void*, void (*)(void*, const char*));
+    static void* library = dlopen("libikernel.so", RTLD_NOW | RTLD_LOCAL);
+    auto check = library ? reinterpret_cast<Check>(dlsym(library, "OrchardHostCheck")) : nullptr;
+    if (!check) {
+        job.add("fail|library|load or symbol");
+        return;
+    }
+    check(&job, [](void* data, const char* line) { static_cast<Job*>(data)->add(line); });
+}
+
+void execute(napi_env, void* opaque)
+{
+    auto& job = *static_cast<Job*>(opaque);
+    job.add("info|start|P1-" + std::to_string(Clock::now().time_since_epoch().count()));
+    using CheckSupport = bool (*)();
+    auto supported = reinterpret_cast<CheckSupport>(dlsym(RTLD_DEFAULT, "OH_Ability_IsNativeChildProcessSupported"));
+    if (supported) job.add(supported() ? "info|support|true" : "info|support|false");
+    int fds[2]{};
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fds) != 0) {
+        job.add("fail|socket|errno=" + std::to_string(errno));
+        return;
+    }
+    char key[] = "report";
+    char params[] = "probe";
+    NativeChildProcess_Fd out{key, fds[1], nullptr};
+    NativeChildProcess_Args args{params, {&out}};
+    NativeChildProcess_Options options{NCP_ISOLATION_MODE_NORMAL, 0};
+    int32_t pid = -1;
+    const auto rc = OH_Ability_StartNativeChildProcess("libikernel.so:OrchardProbe", args, options, &pid);
+    close(fds[1]);
+    if (rc != NCP_NO_ERROR || pid <= 0) {
+        job.add("fail|child|NCP=" + std::to_string(rc));
+        close(fds[0]);
+        inspectLocal(job);
+        return;
+    }
+    const auto deadline = Clock::now() + std::chrono::seconds(15);
+    bool complete = false;
+    while (Clock::now() < deadline && job.output.size() < 8192) {
+        pollfd pfd{fds[0], POLLIN, 0};
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+        if (ms <= 0) break;
+        const int ready = poll(&pfd, 1, static_cast<int>(ms));
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) break;
+        char message[512];
+        const auto n = recv(fds[0], message, sizeof(message), 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        std::string line(message, n);
+        if (line == "done") { complete = true; break; }
+        job.add(line);
+    }
+    close(fds[0]);
+    if (!complete) {
+        const bool expired = Clock::now() >= deadline - std::chrono::milliseconds(2);
+        if (expired) OH_Ability_KillChildProcess(pid);
+        job.add(expired ? "fail|transport|timeout" : "fail|transport|early exit");
+    } else {
+        job.add("ok|transport|complete");
+    }
+}
+
+void finish(napi_env env, napi_status status, void* opaque)
+{
+    std::unique_ptr<Job> job(static_cast<Job*>(opaque));
+    if (status != napi_ok) job->add("fail|worker|cancelled");
+    job->add("info|end|P1");
+    napi_value result{};
+    napi_create_string_utf8(env, job->output.c_str(), job->output.size(), &result);
+    napi_resolve_deferred(env, job->deferred, result);
+    napi_delete_async_work(env, job->work);
+}
+
+napi_value run(napi_env env, napi_callback_info)
+{
+    auto job = std::make_unique<Job>();
+    napi_value promise{}, name{};
+    if (napi_create_promise(env, &job->deferred, &promise) != napi_ok ||
+        napi_create_string_utf8(env, "orchardProbe", NAPI_AUTO_LENGTH, &name) != napi_ok ||
+        napi_create_async_work(env, nullptr, name, execute, finish, job.get(), &job->work) != napi_ok ||
+        napi_queue_async_work(env, job->work) != napi_ok) {
+        if (job->work) napi_delete_async_work(env, job->work);
+        napi_throw_error(env, nullptr, "Unable to start probe");
+        return nullptr;
+    }
+    job.release();
+    return promise;
+}
+
+napi_value init(napi_env env, napi_value exports)
+{
+    napi_property_descriptor methods[] = {{"run", nullptr, run, nullptr, nullptr, nullptr, napi_default, nullptr}};
+    napi_define_properties(env, exports, 1, methods);
+    return exports;
+}
+napi_module module{1, 0, nullptr, init, "orchard", nullptr, {}};
+}
+extern "C" __attribute__((constructor)) void RegisterOrchard() { napi_module_register(&module); }

@@ -26,3 +26,13 @@
 *.dmg
 *.key
 *.local
+*.hsp
+*.app
+*.log
+*.pem
+*.pfx
+*.crt
+*.keystore
+*.der
+/.signing/
+/.ohos/

@@ -9,12 +9,13 @@ $env:HVIGOR_USER_HOME = "$ProjectRoot\out\hvigor"
 $env:TEMP = "$ProjectRoot\out\tmp"
 $env:TMP = $env:TEMP
 $env:npm_config_cache = "$ProjectRoot\out\npm"
+$env:TMPDIR = $env:TEMP
 $env:PATH = "$env:NODE_HOME;$env:JAVA_HOME\bin;$env:DEVECO_HOME\tools\ohpm\bin;$env:DEVECO_HOME\tools\hvigor\bin;$env:PATH"
 $Toolchains = "$env:DEVECO_SDK_HOME\default\openharmony\toolchains"
 $NativeSdk = "$env:DEVECO_SDK_HOME\default\openharmony\native"
 $Hdc = "$Toolchains\hdc.exe"
-foreach ($path in @($env:TEMP, $env:HVIGOR_USER_HOME, "$ProjectRoot\out\logs", "$ProjectRoot\signing")) {
-    New-Item -Path $path -ItemType Directory -Force | Out-Null
+foreach ($orchardDirectory in @($env:TEMP, $env:HVIGOR_USER_HOME, "$ProjectRoot\out\logs", "$ProjectRoot\signing")) {
+    New-Item -Path $orchardDirectory -ItemType Directory -Force | Out-Null
 }
 function Invoke-Checked([string]$Program, [string[]]$Options) {
     & $Program @Options
