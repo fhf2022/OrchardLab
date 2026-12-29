@@ -1,0 +1,142 @@
+diff --git a/kernel/iosurface.cpp b/kernel/iosurface.cpp
+index 65ea223..72f762c 100644
+--- a/kernel/iosurface.cpp
++++ b/kernel/iosurface.cpp
+@@ -128,6 +128,8 @@ struct Table {
+ };
+ 
+ Table* g;
++int32_t embedded_owner = 0;
++int32_t holder_pid() { return embedded_owner ? embedded_owner : proc::self_pid(); }
+ 
+ // This process's mappings (g_local_lock: its threads make and drop them at the same time,
+ // the one that shows the display's swaps among them).
+@@ -140,6 +142,7 @@ struct Local {
+   uint64_t ram_at;
+   uint32_t writers = 0;  // outstanding write locks taken through this mapping
+   int requests = 0;  // how many of refs are pages_for_gpu's, which are no holder's
++  void* storage = nullptr;  // shared-arena allocation for an embedded CPU surface
+ };
+ struct OrphanMapping {
+   uint64_t addr, len;
+@@ -576,7 +579,7 @@ uint32_t change_uses(std::atomic<uint64_t>& uses, uint32_t category, bool more,
+ // The cell of this process's uses of s, under g->lock; null where it is not counted. `last`: only
+ // if it has one reference left, and no other that was not counted.
+ std::atomic<uint64_t>* uses_here(const Surface& s, bool last = false) {
+-  const uint64_t me = static_cast<uint64_t>(proc::self_pid());
++  const uint64_t me = static_cast<uint64_t>(holder_pid());
+   const size_t slot = &s - g->s;
+   for (int i = 0; i < kHolders; ++i) {
+     const uint64_t v = g->holders[slot][i].load(std::memory_order_relaxed);
+@@ -590,7 +593,7 @@ std::atomic<uint64_t>* uses_here(const Surface& s, bool last = false) {
+ // comes after adding to refs and before taking from it, and the fences hold the compiler to that.
+ void count_holder(Surface& s, int change) {
+   std::atomic_signal_fence(std::memory_order_seq_cst);
+-  const uint64_t me = static_cast<uint64_t>(proc::self_pid());
++  const uint64_t me = static_cast<uint64_t>(holder_pid());
+   std::atomic<uint64_t>* cell = nullptr;
+   std::atomic<uint64_t>* uses = nullptr;
+   uint32_t held = 0;
+@@ -785,6 +788,16 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
+     if (l.id == id) { l.refs++; *out = l; return true; }
+   char f[path::kMax + 64];
+   uint64_t len = kStatePage + alloc_size;
++  if (embedded_owner) {
++    // Existing references were handled by the lookup above. No reopening
++    // after last detach and no mappings outside our arena.
++    if (!create || in_ram || len > (16ull << 20)) return false;
++    void* storage = shm::alloc(len + kStatePage);
++    const uint64_t addr = vm::round_up(reinterpret_cast<uintptr_t>(storage));
++    g_local.push_back({id, addr, len, 1, 0, false, 0, 0, 0, storage});
++    *out = g_local.back();
++    return true;
++  }
+   int fd = -1;
+   uint64_t ram_size = 0;
+   if (in_ram) {
+@@ -820,6 +833,11 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
+ 
+ // Lets go of one reference to the mapping. A request's (pages_for_gpu) goes once: where the guest
+ // let go too often and took it, registration_done finds none, and takes no other's.
++void release_mapping(const Local& l) {
++  if (l.storage) shm::free(l.storage);
++  else vm::release(l.addr, l.len);
++}
++
+ bool detach(uint32_t id, bool request = false) {
+   std::lock_guard<std::mutex> hold(g_local_lock);
+   for (size_t i = 0; i < g_local.size(); ++i) {
+@@ -828,7 +846,7 @@ bool detach(uint32_t id, bool request = false) {
+     --l.refs;
+     if (request || l.refs < l.requests) --l.requests;
+     if (l.refs > 0 || l.busy > 0) return true;
+-    vm::release(g_local[i].addr, g_local[i].len);
++    release_mapping(g_local[i]);
+     g_local.erase(g_local.begin() + static_cast<long>(i));
+     return true;
+   }
+@@ -856,7 +874,7 @@ void unpin_local(uint32_t id) {
+     if (g_local[i].id != id) continue;
+     if (g_local[i].busy > 0) --g_local[i].busy;
+     if (g_local[i].refs <= 0 && g_local[i].busy == 0) {
+-      vm::release(g_local[i].addr, g_local[i].len);
++      release_mapping(g_local[i]);
+       g_local.erase(g_local.begin() + static_cast<long>(i));
+     }
+     return;
+@@ -1041,6 +1059,7 @@ void drop_global(uint32_t id, bool counted = false) {
+   // block. Its last port may be released by a different process.
+   if (texture) gpu::surface_gone(id);
+   if (event) gpu::event_port_gone(event);
++  if (embedded_owner) return;
+   {
+     char aux[path::kMax + 64];
+     kv_file_of(id, aux, sizeof aux);
+@@ -1493,6 +1512,23 @@ void init() {
+   g->next_id = 1;
+ }
+ 
++bool begin_embedded(int32_t owner) {
++  if (owner <= 0 || g || embedded_owner || !g_local.empty() || !g_fork_orphans.empty()) return false;
++  init();
++  embedded_owner = owner;
++  return true;
++}
++
++bool end_embedded() {
++  if (!g || !embedded_owner || !g_local.empty() || !g_fork_orphans.empty()) return false;
++  for (uint32_t i = 0; i < g->slots_used; ++i)
++    if (g->s[i].used) return false;
++  shm::free(g);
++  g = nullptr;
++  embedded_owner = 0;
++  return true;
++}
++
+ // How many refused creates this process has logged: allocation failures, and the compressed
+ // formats WebKit is expected to retry as linear, each with a limit of its own. A new process
+ // (fork, spawn, exec) starts again at 0.
+@@ -1625,7 +1661,7 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
+       uint64_t ram_size = 0, ram_at = 0;
+       const uint64_t ram_len = kStatePage + p.alloc_size;
+       bool polling = false;
+-      bool in_ram = gpu::surface_ram(&ram_fd, &ram_size, &polling);
++      bool in_ram = !embedded_owner && gpu::surface_ram(&ram_fd, &ram_size, &polling);
+       if (in_ram && pending_retirement()) retire_surfaces(ram_fd, polling);
+       {
+         shm::Hold h(g->lock);
+diff --git a/kernel/iosurface.h b/kernel/iosurface.h
+index 75edad8..1f4d504 100644
+--- a/kernel/iosurface.h
++++ b/kernel/iosurface.h
+@@ -52,6 +52,10 @@ void set_bulk_attachments(uint8_t* at, const uint8_t* from, uint64_t have, uint6
+ 
+ // Creates the shared table (first process, before any fork).
+ void init();
++// Serialized CPU-only session. The broker owns every reference, workers
++// inherit only the pixels. No guest file system or process table is needed.
++bool begin_embedded(int32_t owner);
++bool end_embedded();
+ // Forgets this process's mappings and returns its references (exec: the address space is gone).
+ void reset();
+ // Keep this process's local mapping table stable across the host fork.

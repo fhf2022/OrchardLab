@@ -119,6 +119,9 @@ void addressSpace(const Report& r)
             }
             r.check("binding", compact.guestBytes != 0, compact.error, order);
             r.check("frames", workers.frames == 2, workers.error, "2 × 272 × 96 · BGRA");
+            r.check("surfaces", workers.surfaces, workers.error, "2 × IOSurface · 1088 B/row");
+            r.check("seeds", workers.seeds, workers.error, "1 → 2 → 2");
+            r.check("retired", workers.surfacesReleased, workers.error, "2 × unhold + release");
             r.check("bindguard", compact.bindChecks, compact.error, "4 / 4");
             r.check("launch", workers.values[0] == 42 && workers.values[1] == 579, workers.error,
                     std::to_string(workers.values[0]) + " / " + std::to_string(workers.values[1]));

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "direct.h"
 #include "guest-abi.h"
+#include "surfaces.h"
+#include "iosurface.h"
 #include "gen/trap_names.inc"
 #include "commpage.h"
 #include "shm.h"
@@ -39,9 +41,7 @@ struct Packet {
 struct Slot {
     std::atomic<uint32_t> turn{0};
     Packet packet{};
-    uint32_t before = 0x1234abcd;
-    GuestFrame frame{};
-    uint32_t after = 0xfedc4321;
+    GuestFrame* frame = nullptr;
 };
 static_assert(sizeof(GuestFrame) == ORCHARD_WIDTH * ORCHARD_HEIGHT * 4);
 
@@ -49,8 +49,8 @@ static_assert(sizeof(GuestFrame) == ORCHARD_WIDTH * ORCHARD_HEIGHT * 4);
 // independently and check that no pixels fall outside the two-color palette.
 bool validFrame(const Slot& slot, int number)
 {
-    if (slot.before != 0x1234abcd || slot.after != 0xfedc4321 || number < 0 || number > 19998) return false;
-    const auto& pixels = slot.frame.pixels;
+    if (!slot.frame || number < 0 || number > 19998) return false;
+    const auto& pixels = slot.frame->pixels;
     unsigned lit = 0;
     for (const auto& row : pixels) {
         for (auto color : row) {
@@ -79,6 +79,7 @@ struct Worker {
     int channel = -1;
     pid_t pid = -1;
     Slot* slot = nullptr;
+    CpuSurface surface;
 };
 bool publish(int fd, Slot& slot, uint32_t turn, const Packet& message)
 {
@@ -147,7 +148,7 @@ int readScale(GuestTimebase* scale)
     memcpy(scale, reinterpret_cast<const void*>(output + offsetof(Reply, ratio)), sizeof *scale);
     return 0;
 }
-GuestFrame* clientFrame() { return &currentSlot->frame; }
+GuestFrame* clientFrame() { return currentSlot->frame; }
 struct GuestApi { uintptr_t slots[importCount]; };
 static_assert(sizeof(GuestTime) == 16 && sizeof(GuestTimebase) == 8 && sizeof(GuestApi) == 24);
 extern "C" int orchard_enter_main(int, const char* const*, const char* const*, const char* const*, const GuestApi*);
@@ -267,7 +268,16 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
     result.ports = ports.open();
     if (!result.ports) result.error = EPROTO;
     Worker workers[2];
-    for (auto& w : workers) w.slot = new (idroid::shm::alloc(sizeof(Slot))) Slot{};
+    const bool active = result.ports && idroid::iosurface::begin_embedded(idroid::ipc::pid_of_task(ports.broker));
+    bool created = active;
+    for (auto& w : workers) {
+        w.slot = new (idroid::shm::alloc(sizeof(Slot))) Slot{};
+        if (!active || !w.surface.open()) created = false;
+        w.slot->frame = w.surface.frame;
+    }
+    result.surfaces = created && workers[0].surface.id != workers[1].surface.id &&
+        workers[0].slot->frame != workers[1].slot->frame;
+    if (!result.surfaces) result.error = EPROTO;
     auto* tag = reinterpret_cast<volatile uint64_t*>(tagAddress);
     *tag = parentTag;
     auto* data = reinterpret_cast<void*>(output);
@@ -334,6 +344,11 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
         if (!finish(workers[i], earlyExit && !i ? earlyCode : 0)) ok = false;
     }
     result.reaped = ok;
+    result.seeds = result.surfaces;
+    for (auto& w : workers) {
+        if (!w.surface.complete() || w.slot->frame != w.surface.frame) result.seeds = false;
+    }
+    if (!result.seeds && !result.error) result.error = EIO;
     if (ok && !result.error) {
         // The acquire of the last packet and waitpid precede all CPU reads.
         for (unsigned i = earlyExit ? 1 : 0; i < 2; ++i) {
@@ -341,12 +356,17 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
             else result.error = EIO;
         }
         if (launch.interactive && result.frames == 2) {
-            const auto& first = workers[0].slot->frame;
-            if (memcmp(&first, &workers[1].slot->frame, sizeof first) != 0) result.error = EIO;
+            const auto& first = *workers[0].slot->frame;
+            if (memcmp(&first, workers[1].slot->frame, sizeof first) != 0) result.error = EIO;
             else if (frame) memcpy(frame, &first, sizeof first);
         }
     }
     result.retries = ports.retries;
+    bool closed = active;
+    for (auto& w : workers) if (!w.surface.close()) closed = false;
+    const bool detached = !active || idroid::iosurface::end_embedded();
+    result.surfacesReleased = closed && detached;
+    if (!result.surfacesReleased && !result.error) result.error = EBUSY;
     result.rightsReleased = ports.close();
     result.isolated = ok && !result.error && *tag == parentTag && sawDisconnect == earlyExit;
     memcpy(data, &saved, sizeof saved);
@@ -359,7 +379,7 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
     result.recycled = check == reinterpret_cast<const uint8_t*>(workers[1].slot);
     for (size_t i = 0; i < sizeof(Slot); ++i) if (check[i]) result.recycled = false;
     idroid::shm::free(check);
-    const int released = idroid::ipc::detach_single_task() ? idroid::shm::release_arena() : EBUSY;
+    const int released = idroid::ipc::detach_single_task() && detached ? idroid::shm::release_arena() : EBUSY;
     result.released = released == 0;
     if (!result.error) result.error = released;
     return result;

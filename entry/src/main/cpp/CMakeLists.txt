@@ -31,7 +31,7 @@ add_custom_command(OUTPUT "${SAMPLE}"
 set(GUEST_SOURCE "${ROOT}/tests/guest.c")
 set(GUEST_API "${ROOT}/tests/guest-api.S")
 set(GUEST_TBD "${ROOT}/tests/OrchardTime.tbd")
-set_source_files_properties(workers.cpp TARGET_DIRECTORY ikernel PROPERTIES INCLUDE_DIRECTORIES "${ROOT}/tests")
+set_source_files_properties(workers.cpp surfaces.cpp TARGET_DIRECTORY ikernel PROPERTIES INCLUDE_DIRECTORIES "${ROOT}/tests")
 set(GUEST "${CMAKE_CURRENT_BINARY_DIR}/guest.macho")
 set(GUEST_TEXT "${CMAKE_CURRENT_BINARY_DIR}/guest.text")
 set(GUEST_CHECK "${CMAKE_CURRENT_SOURCE_DIR}/check-guest.cmake")
@@ -50,7 +50,7 @@ add_custom_target(fixture_data DEPENDS "${SAMPLE}" "${GUEST}" "${GUEST_TEXT}")
 add_dependencies(ikernel fixture_data)
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/fixture.S" TARGET_DIRECTORY ikernel
   PROPERTIES OBJECT_DEPENDS "${SAMPLE};${GUEST};${GUEST_TEXT};${GUEST_API}")
-target_sources(ikernel PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fixture.S" layout.cpp imports.cpp)
+target_sources(ikernel PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fixture.S" layout.cpp imports.cpp surfaces.cpp)
 # Keep the guest dispatcher and assembly symbols local to this shared object.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/kernel/exports.map"
   "{ global: OrchardProbe; OrchardHostCheck; OrchardSum; local: *; };\n")

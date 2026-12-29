@@ -61,6 +61,9 @@ struct WorkerResult {
     unsigned retries = 0;
     unsigned imports = 0;
     unsigned frames = 0;
+    bool surfaces = false;
+    bool seeds = false;
+    bool surfacesReleased = false;
     int values[2] = {-1, -1};
     bool rejectedInput = false;
     bool recycled = false;

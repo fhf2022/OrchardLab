@@ -12,7 +12,8 @@ if (-not (Test-Path "$dir\.git")) {
 }
 if ((git -C $dir rev-parse HEAD) -ne $revision) { throw 'Unexpected vendor revision. Preserve local work before updating.' }
 foreach ($name in @('0001-ohos-library.patch','0002-explicit-trap-context.patch',
-    '0003-vm-ceiling.patch','0004-loader-stack.patch','0005-shared-arena.patch','0006-ipc-session.patch')) {
+    '0003-vm-ceiling.patch','0004-loader-stack.patch','0005-shared-arena.patch','0006-ipc-session.patch',
+    '0007-embedded-surface.patch')) {
     $patch = "$ProjectRoot\patches\$name"
     git -C $dir apply --reverse --check $patch 2>$null
     if ($LASTEXITCODE -ne 0) {
