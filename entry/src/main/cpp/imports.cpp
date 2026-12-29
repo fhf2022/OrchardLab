@@ -29,7 +29,7 @@ struct Table {
 };
 
 struct Imports {
-    Table symbols, strings, indirect;
+    Table symbols, strings, indirect, literals;
     uint32_t firstUndefined = 0, undefinedCount = 0;
     uint32_t stubs = UINT32_MAX, lazy = UINT32_MAX;
     unsigned libraries = 0;
@@ -41,7 +41,7 @@ constexpr char drawingSymbol[] = "_orchard_draw";
 
 // Support only the two dependencies emitted for our own sample.
 // No dependency path or symbol is passed to the host's dynamic linker.
-bool tables(Bytes file, uint64_t codeEnd, Imports& out)
+bool tables(Bytes file, uint64_t codeEnd, Imports& out, unsigned count = importCount)
 {
     namespace m = idroid::macho;
     if (file.size() < m::kHeaderSize) return false;
@@ -79,14 +79,18 @@ bool tables(Bytes file, uint64_t codeEnd, Imports& out)
                 const auto* s = c + 72 + j * 80;
                 const auto size = read<uint64_t>(s + 40);
                 const auto offset = read<uint32_t>(s + 48);
-                if (s[64] == 8) { // S_SYMBOL_STUBS
+                if (s[64] == 2) { // S_CSTRING_LITERALS
+                    if (out.literals.count || !size || size > 256 || !named({s, 16}, 0, "__cstring") ||
+                        !named({s + 16, 16}, 0, "__TEXT")) return false;
+                    out.literals = {offset, static_cast<uint32_t>(size)};
+                } else if (s[64] == 8) { // S_SYMBOL_STUBS
                     if (out.stubs != UINT32_MAX || !named({s, 16}, 0, "__stubs") ||
                         !named({s + 16, 16}, 0, "__TEXT") || codeEnd != offset ||
-                        size != importCount * 12 || read<uint32_t>(s + 72) != 12) return false;
+                        size != count * 12 || read<uint32_t>(s + 72) != 12) return false;
                     out.stubs = read<uint32_t>(s + 68);
                 } else if (s[64] == 7) { // S_LAZY_SYMBOL_POINTERS
                     if (out.lazy != UINT32_MAX || !named({s, 16}, 0, "__la_symbol_ptr") ||
-                        !named({s + 16, 16}, 0, "__DATA") || size != importCount * 8) return false;
+                        !named({s + 16, 16}, 0, "__DATA") || size != count * 8) return false;
                     out.lazy = read<uint32_t>(s + 68);
                 } else continue;
                 if (offset > file.size() || size > file.size() - offset ||
@@ -94,19 +98,21 @@ bool tables(Bytes file, uint64_t codeEnd, Imports& out)
             }
         }
     }
-    return out.services && out.drawing && cursor == h.sizeofcmds && out.symbols.fits(file, 16) &&
-        out.strings.fits(file, 1) && out.indirect.fits(file, 4) && out.indirect.count >= 2 * importCount &&
-        out.firstUndefined <= out.symbols.count && out.undefinedCount == importCount + 1 &&
+    const bool dependencies = count == importCount ? out.services && out.drawing :
+        count == helloImports && out.services && out.libraries == 1 && out.literals.count;
+    return dependencies && cursor == h.sizeofcmds && out.symbols.fits(file, 16) &&
+        out.strings.fits(file, 1) && out.indirect.fits(file, 4) && out.indirect.count >= 2 * count &&
+        out.firstUndefined <= out.symbols.count && out.undefinedCount == count + 1 &&
         out.undefinedCount <= out.symbols.count - out.firstUndefined &&
-        out.stubs <= out.indirect.count - importCount && out.lazy <= out.indirect.count - importCount &&
-        out.stubs + importCount <= out.lazy;
+        out.stubs <= out.indirect.count - count && out.lazy <= out.indirect.count - count &&
+        out.stubs + count <= out.lazy;
 }
 
-bool resolve(Bytes file, const Imports& t, GuestImport (&slots)[importCount])
+bool resolve(Bytes file, const Imports& t, std::span<GuestImport> slots)
 {
     const auto strings = file.subspan(t.strings.offset, t.strings.count);
     const auto* indirect = file.data() + t.indirect.offset;
-    for (unsigned i = 0; i < importCount; ++i) {
+    for (unsigned i = 0; i < slots.size(); ++i) {
         const auto index = read<uint32_t>(indirect + 4ull * (t.stubs + i));
         if (index != read<uint32_t>(indirect + 4ull * (t.lazy + i)) ||
             index < t.firstUndefined || index - t.firstUndefined >= t.undefinedCount) return false;
@@ -124,6 +130,8 @@ bool resolve(Bytes file, const Imports& t, GuestImport (&slots)[importCount])
         else if (named(strings, offset, "_write")) slots[i] = GuestImport::Write;
         else if (named(strings, offset, "_orchard_framebuffer")) slots[i] = GuestImport::Frame;
         else return false;
+        if (slots.size() == helloImports && slots[i] != GuestImport::Pid && slots[i] != GuestImport::Write)
+            return false;
         for (unsigned j = 0; j < i; ++j) if (slots[j] == slots[i]) return false;
     }
     return true;
@@ -244,6 +252,19 @@ size_t verifyDrawingLibrary(Bytes file, bool testErrors)
         if (validateDrawing(file.first(file.size() - 1), truncated)) return 0;
     }
     return parsed.text.count;
+}
+
+extern "C" const uint8_t hello_strings[], hello_strings_end[];
+bool bindHello(Bytes file, uint64_t codeStart, uint64_t codeEnd, GuestImport (&slots)[importCount])
+{
+    Imports t;
+    if (!tables(file, codeEnd, t, helloImports) ||
+        !resolve(file, t, {slots, helloImports}) || t.literals.offset < codeEnd + helloImports * 12) return false;
+    const auto literals = reinterpret_cast<uintptr_t>(hello_strings);
+    const auto entry = reinterpret_cast<uintptr_t>(&orchard_hello_main);
+    if (literals <= entry || literals - entry != t.literals.offset - codeStart ||
+        (entry & 4095) != (codeStart & 4095)) return false;
+    return matchesNative(file.subspan(t.literals.offset, t.literals.count), hello_strings, hello_strings_end, literals);
 }
 
 bool bindImports(Bytes file, uint64_t codeEnd, GuestImport (&slots)[importCount])

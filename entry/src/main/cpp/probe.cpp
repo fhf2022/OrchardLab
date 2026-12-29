@@ -123,6 +123,8 @@ void addressSpace(const Report& r)
                     symbol == orchard::GuestImport::Write ? "write" :
                     symbol == orchard::GuestImport::Draw ? "Draw" : "Frame";
             }
+            r.check("hello", compact.helloBytes != 0, compact.error,
+                    "hello.c · " + std::to_string(compact.helloBytes) + " B · PID 101 / 102 · argc 1 / 2");
             r.check("dylib", compact.libraryBytes && workers.frames == 2, compact.error,
                     "OrchardDraw · " + std::to_string(compact.libraryBytes) + " B");
             r.check("binding", compact.guestBytes != 0, compact.error, order);

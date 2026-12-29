@@ -6,6 +6,7 @@
 
 extern "C" int orchard_guest_main(int, const char* const*, const char* const*, const char* const*);
 struct GuestFrame;
+extern "C" int orchard_hello_main(int, char**);
 extern "C" int orchard_draw(GuestFrame*, int, const void*);
 
 namespace orchard {
@@ -83,6 +84,7 @@ struct WorkerResult {
 };
 enum class GuestImport { Clock, Scale, Pid, Parent, Write, Frame, Draw };
 inline constexpr unsigned importCount = 7;
+inline constexpr unsigned helloImports = 2;
 // Five brokered calls, one framebuffer and one drawing library import per entry.
 inline constexpr unsigned brokerCalls = importCount - 2;
 inline constexpr unsigned streamRounds = 16;
@@ -92,8 +94,11 @@ struct GuestLaunch {
     size_t libraryBytes = 0;
     GuestImport imports[importCount]{};
     bool interactive = false;
+    bool hello = false;
     unsigned rounds = 1;
 };
+bool bindHello(std::span<const uint8_t> file, uint64_t codeStart, uint64_t codeEnd,
+               GuestImport (&imports)[importCount]);
 size_t verifyDrawingLibrary(std::span<const uint8_t> file, bool testErrors);
 bool bindImports(std::span<const uint8_t> file, uint64_t codeEnd, GuestImport (&imports)[importCount]);
 bool testImportErrors(std::span<const uint8_t> file, uint64_t codeEnd);
@@ -112,6 +117,7 @@ struct CompactResult {
     WorkerResult workers;
     bool disconnect = false;
     bool stream = false;
+    size_t helloBytes = 0;
     int error = 0;
 };
 CompactResult inspectCompact();

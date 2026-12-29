@@ -56,6 +56,27 @@ add_custom_command(OUTPUT "${GUEST}" "${GUEST_TEXT}"
   COMMAND "${CMAKE_COMMAND}" -E rm -f guest.copy
   DEPENDS "${GUEST_SOURCE}" "${GUEST_TBD}" "${DRAW}" "${ROOT}/tests/guest-abi.h" "${GUEST_CHECK}"
   BYPRODUCTS guest.o VERBATIM)
+# The upstream file is compiled in place, without an Apple SDK. Our own
+# tiny printf links into the same iOS executable and imports write.
+set(HELLO_SOURCE "${ROOT}/vendor/idroid/tests/guest/hello.c")
+set(MINILIB "${ROOT}/tests/minilib")
+set(HELLO "${CMAKE_CURRENT_BINARY_DIR}/hello.macho")
+set(HELLO_TEXT "${CMAKE_CURRENT_BINARY_DIR}/hello.text")
+set(HELLO_STRINGS "${CMAKE_CURRENT_BINARY_DIR}/hello.strings")
+set(HELLO_PAD "${CMAKE_CURRENT_BINARY_DIR}/hello-pad.inc")
+set(HELLO_CHECK "${CMAKE_CURRENT_SOURCE_DIR}/check-hello.cmake")
+set(HELLO_FLAGS -target arm64-apple-ios16.0 ${FIXTURE_FLAGS} -ffixed-x28 -nostdinc "-I${MINILIB}")
+add_custom_command(OUTPUT "${HELLO}" "${HELLO_TEXT}" "${HELLO_STRINGS}" "${HELLO_PAD}"
+  COMMAND "${FIXTURE_CC}" ${HELLO_FLAGS} -c "${HELLO_SOURCE}" -o hello.o
+  COMMAND "${FIXTURE_CC}" ${HELLO_FLAGS} -c "${MINILIB}/printf.c" -o printf.o
+  COMMAND "${FIXTURE_LD}" -arch arm64 -platform_version ios 16.0 16.0 -e _main -o "${HELLO}" hello.o printf.o "${GUEST_TBD}"
+  COMMAND "${CMAKE_COMMAND}" "-DREADOBJ=${FIXTURE_READOBJ}" "-DDUMP=${FIXTURE_DUMP}" -P "${HELLO_CHECK}"
+  COMMAND "${FIXTURE_OBJCOPY}" --dump-section "__TEXT,__text=hello.text"
+          --dump-section "__TEXT,__cstring=hello.strings" "${HELLO}" hello.copy
+  COMMAND "${CMAKE_COMMAND}" -E rm -f hello.copy
+  DEPENDS "${HELLO_SOURCE}" "${MINILIB}/printf.c" "${MINILIB}/stdio.h" "${MINILIB}/unistd.h"
+          "${GUEST_TBD}" "${HELLO_CHECK}"
+  BYPRODUCTS hello.o printf.o VERBATIM)
 set(RETURN_SOURCE "${ROOT}/tests/arm64e.c")
 set(RETURN_TEXT "${CMAKE_CURRENT_BINARY_DIR}/return.text")
 set(RETURN_CHECK "${CMAKE_CURRENT_SOURCE_DIR}/check-return.cmake")
@@ -68,10 +89,11 @@ add_custom_command(OUTPUT "${RETURN_TEXT}"
   COMMAND "${CMAKE_COMMAND}" -E rm -f return.copy
   DEPENDS "${RETURN_SOURCE}" "${RETURN_CHECK}" BYPRODUCTS return.o return.macho VERBATIM)
 configure_file(fixture.S.in fixture.S @ONLY)
-add_custom_target(fixture_data DEPENDS "${SAMPLE}" "${GUEST}" "${GUEST_TEXT}" "${DRAW}" "${DRAW_TEXT}" "${RETURN_TEXT}")
+add_custom_target(fixture_data DEPENDS "${SAMPLE}" "${GUEST}" "${GUEST_TEXT}" "${DRAW}" "${DRAW_TEXT}" "${RETURN_TEXT}"
+                  "${HELLO}" "${HELLO_TEXT}" "${HELLO_STRINGS}" "${HELLO_PAD}")
 add_dependencies(ikernel fixture_data)
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/fixture.S" TARGET_DIRECTORY ikernel
-  PROPERTIES OBJECT_DEPENDS "${SAMPLE};${GUEST};${GUEST_TEXT};${GUEST_API};${DRAW};${DRAW_TEXT};${RETURN_TEXT}")
+  PROPERTIES OBJECT_DEPENDS "${SAMPLE};${GUEST};${GUEST_TEXT};${GUEST_API};${DRAW};${DRAW_TEXT};${RETURN_TEXT};${HELLO};${HELLO_TEXT};${HELLO_STRINGS};${HELLO_PAD}")
 target_sources(ikernel PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fixture.S" layout.cpp imports.cpp surfaces.cpp)
 # Keep the guest dispatcher and assembly symbols local to this shared object.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/kernel/exports.map"

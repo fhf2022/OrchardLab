@@ -84,4 +84,8 @@ P7.1 检查编译器生成的带返回地址认证的嵌套函数。本机支持
 
 绘图函数拆分为[单独构建的 iOS 动态库](tests/draw.c)。手机读取主程序和库的 Mach-O 元数据，核对依赖关系、符号来源、导出地址及两段代码。跨镜像调用使用同一来宾栈。两个入口均在构建时链接到签名 HAP，只覆盖工程自己的固定镜像，尚不支持系统 dyld 或外部动态库。
 
+## P12 · 运行 iDroid 上游 hello.c
+
+直接编译上游的 [tests/guest/hello.c](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/tests/guest/hello.c)，源码未改。工程提供[最小头文件与 printf](tests/minilib/printf.c)，`getpid` 和 `write` 经上游 BSD 服务处理。手机检测两次独立启动的进程号、argc 和 argv[0]。上游输出里的 libSystem 是固定字符串，实测没有使用苹果系统库。
+
 研究代码采用 GPL-3.0-or-later。项目不附带 Apple 软件。

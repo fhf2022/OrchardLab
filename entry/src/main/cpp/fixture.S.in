@@ -18,6 +18,12 @@ guest_image_end:
 draw_image:
 .incbin "@DRAW@"
 draw_image_end:
+.balign 8
+.global hello_image, hello_image_end
+.hidden hello_image, hello_image_end
+hello_image:
+.incbin "@HELLO@"
+hello_image_end:
 
 // Statically linked at build time, part of the HAP's signed native library.
 .section .text.orchard_guest,"ax",@progbits
@@ -40,28 +46,49 @@ orchard_draw:
 orchard_draw_end:
 .size orchard_draw, . - orchard_draw
 
+// Keep the relative address of the upstream format literal without
+// including any Mach-O stub helper code in the signed execution path.
+.balign 4096
+.global orchard_hello_main, orchard_hello_end, hello_strings, hello_strings_end
+.hidden orchard_hello_main, orchard_hello_end, hello_strings, hello_strings_end
+.type orchard_hello_main, %function
+orchard_hello_main:
+.incbin "@HELLO_TEXT@"
+orchard_hello_end:
+.size orchard_hello_main, . - orchard_hello_main
+signed_stubs 2
+#include "@HELLO_PAD@"
+hello_strings:
+.incbin "@HELLO_STRINGS@"
+hello_strings_end:
+
 // x0 points to the validated KernelArgs on the private guest stack.
 // x28 points to the host-side API and both stack saves. No TLS change.
+.macro signed_entry label, target
 .balign 16
-.global orchard_enter_main
-.hidden orchard_enter_main
-.type orchard_enter_main, %function
-orchard_enter_main:
+.global \label
+.hidden \label
+.type \label, %function
+\label:
     stp x28, x30, [sp, #-16]!
     mov x28, x1
     mov x9, sp
     str x9, [x28, #api_host_sp]
     mov sp, x0
     ldr x0, [sp, #8]     // argc
-    add x1, sp, #16      // argv (three arguments and NULL)
-    add x2, sp, #48      // envp (one entry and NULL)
-    add x3, sp, #64      // apple
-    bl orchard_guest_main
+    add x1, sp, #16      // argv
+    add x2, x1, x0, lsl #3
+    add x2, x2, #8       // envp after the argv terminator
+    add x3, x2, #16      // apple after one environment variable and NULL
+    bl \target
     ldr x9, [x28, #api_host_sp]
     mov sp, x9
     ldp x28, x30, [sp], #16
     ret
-.size orchard_enter_main, . - orchard_enter_main
+.size \label, . - \label
+.endm
+signed_entry orchard_enter_main, orchard_guest_main
+signed_entry orchard_enter_hello, orchard_hello_main
 
 .balign 16
 .global orchard_abi

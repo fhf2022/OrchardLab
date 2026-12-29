@@ -230,20 +230,26 @@ long writeOutput(int fd, const void* buffer, unsigned long size)
 GuestFrame* clientFrame() { return onHost() ? currentSlot->frame : nullptr; }
 static_assert(sizeof(GuestTime) == 16 && sizeof(GuestTimebase) == 8);
 extern "C" int orchard_enter_main(uintptr_t, GuestApi*);
+extern "C" int orchard_enter_hello(uintptr_t, GuestApi*);
 
 int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input = nullptr)
 {
-    const char* args[] = {"/orchard/sum", input ? input->left : launch.inputs[index][0],
-                          input ? input->right : launch.inputs[index][1]};
+    const char* sum[] = {"/orchard/sum", input ? input->left : launch.inputs[index][0],
+                         input ? input->right : launch.inputs[index][1]};
+    const char* hello[] = {index ? "/orchard/hello" : "/usr/local/bin/hello", "test"};
     const char* env[] = {"LANG=C"};
-    const auto sp = idroid::loader::layout_stack_args(stackHigh - 1024, stackHigh, idroid::vm::kGuestLo,
-        "executable_path=/orchard/sum", 3, args, 1, env, 0, nullptr);
-    if (sp % 16 || sp < stackHigh - 1024 || sp > stackHigh - 10 * sizeof(uintptr_t)) return -2;
+    const auto path = !launch.hello ? "executable_path=/orchard/sum" :
+        index ? "executable_path=/orchard/hello" : "executable_path=/usr/local/bin/hello";
+    const unsigned argc = launch.hello ? 1 + index : 3;
+    const auto sp = idroid::loader::layout_stack_args(stackHigh - 1024, stackHigh,
+        idroid::vm::kGuestLo, path, argc, launch.hello ? hello : sum, 1, env, 0, nullptr);
+    if (sp % 16 || sp < stackHigh - 1024 || sp > stackHigh - (argc + 7) * sizeof(uintptr_t)) return -2;
     const auto* p = reinterpret_cast<const uintptr_t*>(sp);
-    if (p[0] != idroid::vm::kGuestLo || p[1] != 3 || p[5] || p[7] || p[9]) return -2;
+    if (p[0] != idroid::vm::kGuestLo || p[1] != argc ||
+        p[argc + 2] || p[argc + 4] || p[argc + 6]) return -2;
     GuestApi imports{};
     imports.entrySp = sp;
-    for (unsigned i = 0; i < importCount; ++i) {
+    for (unsigned i = 0; i < (launch.hello ? helloImports : importCount); ++i) {
         switch (launch.imports[i]) {
             case GuestImport::Clock: imports.slots[i] = reinterpret_cast<uintptr_t>(&readClock); break;
             case GuestImport::Scale: imports.slots[i] = reinterpret_cast<uintptr_t>(&readScale); break;
@@ -256,7 +262,7 @@ int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input =
     }
     const auto before = localSp();
     currentApi = &imports;
-    const int result = orchard_enter_main(sp, &imports);
+    const int result = launch.hello ? orchard_enter_hello(sp, &imports) : orchard_enter_main(sp, &imports);
     currentApi = nullptr;
     return localSp() == before ? result : -2;
 }
@@ -270,6 +276,12 @@ int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input =
     *tag = parentTag + index + 1;
     auto* data = reinterpret_cast<void*>(output);
     memset(data, 0x41 + index, sizeof(Reply));
+    if (launch.hello) {
+        guestInvalid = -1;
+        const int status = enterMain(launch, index);
+        close(fd);
+        _exit(status == 0 && sequence == helloImports && *tag == parentTag + index + 1 ? 0 : 19);
+    }
     guestInvalid = launch.interactive ? -1 : enterMain(launch, 2);
     if (guestInvalid != -1 || sequence) _exit(14);
     Operands input{};
@@ -369,7 +381,7 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
     ProcessSession processes;
     if (!result.ports || !processes.open()) result.error = EPROTO;
     Worker workers[2];
-    const bool active = !result.error && idroid::iosurface::begin_embedded(idroid::ipc::pid_of_task(ports.broker));
+    const bool active = !launch.hello && !result.error && idroid::iosurface::begin_embedded(idroid::ipc::pid_of_task(ports.broker));
     bool created = active;
     for (auto& w : workers) {
         w.slot = new (idroid::shm::alloc(sizeof(Slot))) Slot{};
@@ -378,7 +390,7 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
     }
     result.surfaces = created && workers[0].surface.id != workers[1].surface.id &&
         workers[0].slot->frame != workers[1].slot->frame;
-    if (!result.surfaces) result.error = EPROTO;
+    if (!launch.hello && !result.surfaces) result.error = EPROTO;
     auto* tag = reinterpret_cast<volatile uint64_t*>(tagAddress);
     *tag = parentTag;
     auto* data = reinterpret_cast<void*>(output);
@@ -395,7 +407,7 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
     if (!result.error && (!workers[0].console.open() || !workers[1].console.open())) result.error = EIO;
     // Both clients are alive before the parent answers the first request.
     bool sawDisconnect = false;
-    const unsigned calls = launch.interactive ? launch.rounds * frameSteps : services;
+    const unsigned calls = launch.hello ? helloImports : launch.interactive ? launch.rounds * frameSteps : services;
     for (unsigned n = 1; n <= calls && !result.error; ++n) {
         for (unsigned i = 0; i < 2; ++i) {
             if (i == 0 && sawDisconnect) continue;
@@ -412,7 +424,9 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
                 result.error = EPROTO;
                 break;
             }
-            const unsigned phase = launch.interactive ? (n - 1) % frameSteps + 1 : n;
+            // hello imports getpid and write, in the same phases used by main.
+            const unsigned phase = launch.hello ? (n == 1 ? 3 : 5) :
+                launch.interactive ? (n - 1) % frameSteps + 1 : n;
             if (phase == frameSteps) {
                 if (!worker.console.matches(p.value)) { result.error = EIO; break; }
                 ++result.lines;
@@ -440,7 +454,7 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
             if (n == frameSteps) result.values[i] = p.value;
             if (p.data.guard[0] != 0x41 + i || p.invalid != -1 ||
                 p.value != (launch.interactive ? -1 : result.values[i])) { result.error = EPROTO; break; }
-            if (i == 1 && n == 1) result.rejectedInput = true;
+            if (!launch.hello && !launch.interactive && i == 1 && n == 1) result.rejectedInput = true;
             if (phase <= brokerCalls) {
                 if (!p.stackDepth || p.stackDepth % 16 || p.stackDepth > stackHigh - stackLow) {
                     result.error = EFAULT;
@@ -467,10 +481,17 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
                 ++result.identities;
                 ++result.imports;
             } else if (phase == 5) {
-                if (!worker.console.receive(ports.endpoints[i].task, p.call, p.line)) {
+                // Compare the unmodified upstream format against both real replies.
+                constexpr std::string_view expected[] = {
+                    "hello from iOS libSystem: pid 101, argc 1, argv[0] /usr/local/bin/hello\n",
+                    "hello from iOS libSystem: pid 102, argc 2, argv[0] /orchard/hello\n"
+                };
+                if (!worker.console.receive(ports.endpoints[i].task, p.call, p.line,
+                                            launch.hello ? expected[i] : std::string_view{})) {
                     result.error = EIO;
                     break;
                 }
+                if (launch.hello) ++result.lines;
                 ++result.imports;
             } else {
                 memcpy(data, &p.data, sizeof p.data);
@@ -488,33 +509,35 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
         if (!finish(workers[i], earlyExit && !i ? earlyCode : 0)) ok = false;
     }
     result.reaped = ok;
-    result.seeds = result.surfaces;
-    for (auto& w : workers) {
-        if (!w.surface.complete() || w.surface.seed != launch.rounds + 1 ||
-            w.slot->frame != w.surface.frame) result.seeds = false;
-    }
-    if (!result.seeds && !result.error) result.error = EIO;
-    if (ok && !result.error) {
-        result.handoff = workers[0].surface.handoff() && workers[1].surface.handoff() &&
-            workers[0].surface.port != workers[1].surface.port;
-        if (!result.handoff) result.error = EPROTO;
-        for (auto& w : workers) w.slot->frame = w.surface.frame;
-    }
-    if (ok && !result.error) {
-        // The acquire of the last packet and waitpid precede all CPU reads.
-        for (unsigned i = earlyExit ? 1 : 0; i < 2; ++i) {
-            if (validFrame(*workers[i].slot, result.values[i])) ++result.frames;
-            else result.error = EIO;
+    if (!launch.hello) {
+        result.seeds = result.surfaces;
+        for (auto& w : workers) {
+            if (!w.surface.complete() || w.surface.seed != launch.rounds + 1 ||
+                w.slot->frame != w.surface.frame) result.seeds = false;
         }
-        if (launch.interactive && launch.rounds == 1 && result.frames == 2) {
-            const auto& first = *workers[0].slot->frame;
-            if (memcmp(&first, workers[1].slot->frame, sizeof first) != 0) result.error = EIO;
-            else if (frame) memcpy(frame, &first, sizeof first);
+        if (!result.seeds && !result.error) result.error = EIO;
+        if (ok && !result.error) {
+            result.handoff = workers[0].surface.handoff() && workers[1].surface.handoff() &&
+                workers[0].surface.port != workers[1].surface.port;
+            if (!result.handoff) result.error = EPROTO;
+            for (auto& w : workers) w.slot->frame = w.surface.frame;
+        }
+        if (ok && !result.error) {
+            // The acquire of the last packet and waitpid precede all CPU reads.
+            for (unsigned i = earlyExit ? 1 : 0; i < 2; ++i) {
+                if (validFrame(*workers[i].slot, result.values[i])) ++result.frames;
+                else result.error = EIO;
+            }
+            if (launch.interactive && launch.rounds == 1 && result.frames == 2) {
+                const auto& first = *workers[0].slot->frame;
+                if (memcmp(&first, workers[1].slot->frame, sizeof first) != 0) result.error = EIO;
+                else if (frame) memcpy(frame, &first, sizeof first);
+            }
         }
     }
     result.retries = ports.retries;
-    bool closed = active;
-    for (auto& w : workers) if (!w.surface.close()) closed = false;
+    bool closed = launch.hello || active;
+    if (active) for (auto& w : workers) if (!w.surface.close()) closed = false;
     const bool detached = !active || idroid::iosurface::end_embedded();
     result.surfacesReleased = closed && detached;
     if (!result.surfacesReleased && !result.error) result.error = EBUSY;

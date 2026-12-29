@@ -5,17 +5,20 @@
 .set import_count, 7
 .set api_host_sp, import_count * 8
 .set api_guest_sp, api_host_sp + 8
+.macro signed_stubs count
 .set slot, 0
-.Limport0:
-.rept import_count
+.Lstubs\@:
+.rept \count
     ldr x16, [x28, #slot]
     b .Lhost_call
     nop
     .set slot, slot + 8
 .endr
-.if (. - .Limport0) != 12 * import_count
+.if (. - .Lstubs\@) != 12 * \count
 .error "Import adapter size mismatch"
 .endif
+.endm
+signed_stubs import_count
 
 // Run the signed services on the original host stack. The guest has only
 // register arguments here. Keep its SP and return address across the call.

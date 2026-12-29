@@ -2,6 +2,7 @@
 #pragma once
 #include "layout.h"
 #include "vm.h"
+#include <string_view>
 
 namespace orchard::direct {
 struct Call {
@@ -24,12 +25,12 @@ void serve(Call* call);
 inline constexpr int32_t brokerPid = 100;
 inline constexpr int32_t guestPid(unsigned i) { return brokerPid + 1 + i; }
 
-struct Line { char data[6]; }; // 0..19998 followed by LF
+struct Line { char data[96]; }; // bounded to the guest printf buffer
 struct Console {
     int channel[2] = {-1, -1};
     int value = -1;
     bool open();
-    bool receive(int task, Call& call, const Line& line);
+    bool receive(int task, Call& call, const Line& line, std::string_view expected = {});
     bool matches(int expected);
     ~Console();
     Console() = default;

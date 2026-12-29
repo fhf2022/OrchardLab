@@ -14,9 +14,9 @@ namespace {
 constexpr uintptr_t lineAddress = output + 1024;
 static_assert(lineAddress + sizeof(Line) <= stackTop);
 
-bool allowed(const Call& c)
+bool allowed(const Call& c, size_t limit = 6)
 {
-    return c.x16 == idroid::gen::B_write && c.x0 == 1 && c.x1 >= 2 && c.x1 <= sizeof(Line) && !c.flags;
+    return c.x16 == idroid::gen::B_write && c.x0 == 1 && c.x1 >= 2 && c.x1 <= limit && limit <= sizeof(Line) && !c.flags;
 }
 }
 
@@ -35,9 +35,10 @@ Console::~Console()
 
 // Wire format: guest fd 1 and byte count. Only this broker picks the actual
 // channel and address. No inherited stdout, guest pointer or path is used.
-bool Console::receive(int task, Call& call, const Line& line)
+bool Console::receive(int task, Call& call, const Line& line, std::string_view expected)
 {
-    if (!allowed(call) || channel[1] < 0 || value >= 0) return false;
+    if (!allowed(call, expected.empty() ? 6 : expected.size()) || channel[1] < 0 || value >= 0)
+        return false;
     const size_t length = call.x1;
     auto* bytes = reinterpret_cast<void*>(lineAddress);
     memcpy(bytes, line.data, length);
@@ -59,7 +60,9 @@ bool Console::receive(int task, Call& call, const Line& line)
     ssize_t n;
     do { n = read(channel[0], received, sizeof received); } while (n < 0 && errno == EINTR);
     if (n != static_cast<ssize_t>(length) || memcmp(received, line.data, length) ||
-        received[n - 1] != '\n' || (n > 2 && received[0] == '0')) return false;
+        received[n - 1] != '\n') return false;
+    if (!expected.empty()) return std::string_view(received, length) == expected;
+    if (n > 2 && received[0] == '0') return false;
     const auto parsed = std::from_chars(received, received + n - 1, value);
     return parsed.ec == std::errc{} && parsed.ptr == received + n - 1 &&
         received[0] >= '0' && received[0] <= '9' && value >= 0 && value <= 19998;

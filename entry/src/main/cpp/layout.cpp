@@ -18,6 +18,7 @@
 
 extern "C" const uint8_t orchard_sample[], orchard_end[];
 extern "C" const uint8_t guest_image[], guest_image_end[], orchard_guest_end[];
+extern "C" const uint8_t hello_image[], hello_image_end[], orchard_hello_end[];
 extern "C" const uint8_t draw_image[], draw_image_end[];
 extern "C" const uint8_t __start_orchard_entry[], __stop_orchard_entry[];
 extern "C" unsigned long orchard_main(const volatile unsigned long*, const volatile unsigned*,
@@ -415,6 +416,28 @@ static int prepareGuest(GuestLaunch& launch, const char* const (&inputs)[3][2], 
     return 0;
 }
 
+// Run the pinned upstream guest as a second executable, only after all
+// workers for the drawing program are gone. Reuse its main image address.
+static size_t runHello()
+{
+    const Bytes file(hello_image, reinterpret_cast<uintptr_t>(hello_image_end) -
+                                  reinterpret_cast<uintptr_t>(hello_image));
+    Image image;
+    GuestLaunch launch;
+    launch.hello = true;
+    bool zero = false;
+    if (!decode(file, image) || image.count != 4 || image.serviceBytes || loadData(file, image, zero) ||
+        !bindHello(file, image.codeOffset, image.codeOffset + image.codeBytes, launch.imports)) return 0;
+    const auto* entry = reinterpret_cast<const uint8_t*>(&orchard_hello_main);
+    const Bytes code(reinterpret_cast<const uint8_t*>(kGuestLo + image.entry), image.codeBytes);
+    if (!matchesNative(code, entry, orchard_hello_end, reinterpret_cast<uintptr_t>(entry))) return 0;
+    const auto r = runWorkers(false, launch);
+    if (r.error || !r.isolated || !r.reaped || !r.released || !r.recycled || !r.processes || !r.unbound ||
+        !r.rightsReleased || r.identities != 2 || r.lines != 2 || r.imports != 4 || r.stackCalls != 4 ||
+        r.messages != 4 || r.replies != 4 || r.retries != 4) return 0;
+    return image.codeBytes;
+}
+
 // One interactive run reserves just the image and stack. The test broker
 // calls both clients with the same inputs in opposite order and only accepts
 // a result when both independent iOS entry calls agree.
@@ -524,6 +547,7 @@ CompactResult inspectCompact()
                         stream.messages == stream.replies &&
                         stream.retries == stream.replies && stream.frames == 2 * streamRounds &&
                         stream.lines == stream.frames;
+                    if (result.stream) result.helloBytes = runHello();
                 }
             }
         }
