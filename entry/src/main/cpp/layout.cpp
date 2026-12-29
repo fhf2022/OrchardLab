@@ -59,6 +59,40 @@ struct Image {
     uint64_t entry = 0;
 };
 
+// Exercise the same x16 decoder that handles guest traps. An ordinary N-API worker
+// has no iDroid signal stack, so supply an explicit frame with no ThreadHost.
+void testFrames(LayoutResult& result, uint64_t page)
+{
+    using namespace idroid;
+    constexpr uint64_t carry = 1ull << 29;
+    ucontext_t frame{};
+    auto& cpu = frame.uc_mcontext;
+    auto& x = cpu.regs;
+    auto run = [&](int64_t number, uint64_t arg0, uint64_t arg1, bool initialCarry) {
+        x[0] = arg0;
+        x[1] = arg1;
+        x[16] = static_cast<uint64_t>(number);
+        cpu.pstate = initialCarry ? carry : 0;
+        trap::dispatch_frame({&frame, nullptr});
+    };
+    auto validTime = [&](uint64_t address) {
+        int64_t value[2]{};
+        return x[0] == 0 && x[1] == 0 && !(cpu.pstate & carry) &&
+            trap::copy_in(value, address, sizeof value) && value[0] > 0 &&
+            value[1] >= 0 && value[1] < 1000000;
+    };
+    run(gen::B_gettimeofday, page + 64, 0, true);
+    result.bsdFrame = validTime(page + 64);
+    run(0, gen::B_gettimeofday, page + 96, true);
+    result.indirectFrame = validTime(page + 96);
+    run(-static_cast<int64_t>(gen::M_mach_timebase_info_trap), page + 128, 0, false);
+    uint32_t ratio[2]{};
+    result.machFrame = x[0] == 0 && trap::copy_in(ratio, page + 128, sizeof ratio) &&
+        ratio[0] == commpage::kTimebaseNumer && ratio[1] == commpage::kTimebaseDenom;
+    run(gen::B_gettimeofday, kGuestLo - 1, 0, false);
+    result.errorFrame = x[0] == darwin::EFAULT_ && (cpu.pstate & carry) != 0;
+}
+
 // Exercise the unmodified iDroid handlers on one private page of the test stack.
 // These calls neither register a signal handler nor transfer control to Mach-O code.
 void timeServices(LayoutResult& result)
@@ -86,6 +120,7 @@ void timeServices(LayoutResult& result)
         ratio[0] == commpage::kTimebaseNumer && ratio[1] == commpage::kTimebaseDenom;
     args[0] = kGuestLo - 1;
     result.bounds = trap::bsd(context, gen::B_gettimeofday, args).err == darwin::EFAULT_;
+    if (result.bsdTime && result.machTime && result.bounds) testFrames(result, page);
 }
 
 template<typename T>

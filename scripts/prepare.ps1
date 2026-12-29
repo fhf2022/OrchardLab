@@ -11,11 +11,13 @@ if (-not (Test-Path "$dir\.git")) {
     Invoke-Checked git @('-C',$dir,'checkout','--detach','-q',$revision)
 }
 if ((git -C $dir rev-parse HEAD) -ne $revision) { throw 'Unexpected vendor revision. Preserve local work before updating.' }
-$patch = "$ProjectRoot\patches\0001-ohos-library.patch"
-git -C $dir apply --reverse --check $patch 2>$null
-if ($LASTEXITCODE -ne 0) {
-    Invoke-Checked git @('-C',$dir,'apply','--check',$patch)
-    Invoke-Checked git @('-C',$dir,'apply',$patch)
+foreach ($name in @('0001-ohos-library.patch','0002-explicit-trap-context.patch')) {
+    $patch = "$ProjectRoot\patches\$name"
+    git -C $dir apply --reverse --check $patch 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Invoke-Checked git @('-C',$dir,'apply','--check',$patch)
+        Invoke-Checked git @('-C',$dir,'apply',$patch)
+    }
 }
 if (-not (Test-Path "$ProjectRoot\build-profile.json5")) {
     Copy-Item "$ProjectRoot\build-profile.base.json5" "$ProjectRoot\build-profile.json5"

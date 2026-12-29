@@ -21,6 +21,10 @@ struct LayoutResult {
     bool bsdTime = false;
     bool machTime = false;
     bool bounds = false;
+    bool bsdFrame = false;
+    bool indirectFrame = false;
+    bool machFrame = false;
+    bool errorFrame = false;
     int error = 0;
 };
 LayoutResult inspectLayout();

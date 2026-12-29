@@ -64,6 +64,12 @@ void addressSpace(const Report& r)
             r.check("bsd", layout.bsdTime, layout.error, "gettimeofday");
             r.check("mach", layout.machTime, layout.error, "mach_timebase_info · 125/3");
             r.check("bounds", layout.bounds, layout.error, "Darwin EFAULT");
+            if (layout.bsdTime && layout.machTime && layout.bounds) {
+                r.check("direct", layout.bsdFrame, 0, "x16 = 116");
+                r.check("indirect", layout.indirectFrame, 0, "x16 = 0 · x0 = 116");
+                r.check("machframe", layout.machFrame, 0, "x16 = -89");
+                r.check("errorframe", layout.errorFrame, 0, "x0 = EFAULT · PSTATE.C = 1");
+            }
         }
     }
     // Repeat after releasing the simultaneous reservations to detect leaked mappings.

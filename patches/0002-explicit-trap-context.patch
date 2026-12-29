@@ -1,0 +1,39 @@
+diff --git a/kernel/trap.cpp b/kernel/trap.cpp
+index 41955c7..ac1f697 100644
+--- a/kernel/trap.cpp
++++ b/kernel/trap.cpp
+@@ -95,10 +95,10 @@ static bool is_cancelable_bsd(int n, uint64_t a0) {
+   return false;
+ }
+ 
+-static void call(ucontext_t* uc) {
++void dispatch_frame(Ctx c) {
++  ucontext_t* uc = c.uc;
+   // Probes go in once the program is past its start (dyld maps over the cache's pages).
+   probe_tick();
+-  Ctx c{uc, current_thread()};
+   // Looking at the clock costs a third of the shortest traps: each thread does it at its first
+   // one and then at every 16th.
+   if (c.th && (c.th->traps++ & 15) == 0) commpage::quiescent_tick();
+@@ -234,7 +234,7 @@ static void call(ucontext_t* uc) {
+ // begins one nor gets back from it.
+ void dispatch(ucontext_t* uc) {
+   proc::stay_if_ending();
+-  call(uc);
++  dispatch_frame({uc, current_thread()});
+   proc::stay_if_ending();
+ }
+ 
+diff --git a/kernel/trap.h b/kernel/trap.h
+index 930907f..36034e8 100644
+--- a/kernel/trap.h
++++ b/kernel/trap.h
+@@ -40,6 +40,8 @@ struct Sys {
+ };
+ 
+ void dispatch(ucontext_t* uc);
++// Explicit context for embedded callers without a ThreadHost signal stack.
++void dispatch_frame(Ctx c);
+ [[noreturn]] void guest_crashed(int sig);
+ 
+ // The guest's memory as XNU's copyin/copyout reach it (bsd_sysctl.cpp): false where the
