@@ -182,3 +182,11 @@ DevEco Clang 对同一份 `tests/fixture.c` 分别使用 iOS ARM64 和鸿蒙 ARM
 父进程在收到最终数据并完成 waitpid 后读取帧。检查前后保护字、两种颜色和每个数字的七个采样点，再从独立的标准段码表核对亮像素数。普通测试验证 42 和 579 两帧，中断测试只接受存活一侧的 579。交互调用还对两个进程的完整帧做逐字节比较。
 
 五次冷启动和五次同进程重测各通过 56 项必检。本阶段验证了帧内容及进程间传递，尚未接入显示窗口。
+
+## P6.1 · 鸿蒙原生窗口显示
+
+参考 [ParallelWin 的显示实现](https://github.com/hackeris/ParallelWin/blob/a7711ff9b27ffa3bc89aa28766fc5b536a3d7389/native/host/display.cpp#L369-L477) 和 [OpenHarmony NativeBuffer 接口](https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/reference/apis-arkgraphics2d/capi-native-buffer-h.md#oh_nativebuffer_map)。宿主从 ArkUI 的 XComponent 获得 surface ID，创建原生窗口，申请支持 CPU 读写的 BGRA 缓冲区。等待同步栅栏，核对尺寸与行宽，逐行复制并检查数据，解除映射后提交。失败会退还已取得的缓冲区，窗口销毁时释放原生引用。
+
+结果区域显示工作进程提交的像素。无障碍文本保留程序返回值。通过手机截图核对 17 + 25 和 9999 + 9999 两组输入，分别显示七段式数字 42 和 19998。每组都有对应的窗口提交日志。
+
+新版脚本五轮冷启动和五轮同进程重测逐轮通过 56 项原生必检，另外核对了前台进程、每次新增的提交日志和默认返回值 42。此处只显示自编程序的一帧，未设置 iOS 系统显示服务或启动 SpringBoard。

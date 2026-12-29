@@ -51,7 +51,30 @@ function Get-OrchardButton($wid) {
   return "$([int]($rect.left+$rect.width/2)) $([int]($rect.top+$rect.height/2))"
 }
 
+function Get-OrchardFrame {
+    $logs = Invoke-Phone @('shell', 'hilog -x -T OrchardFrame')
+    $logs | Where-Object { $_ -match 'cn\.fhf\.orchardlab/OrchardFrame:.*BGRA 272x96 verified and submitted' } |
+        Select-Object -Last 1
+}
+function Assert-NewFrame($PreviousFrame, $WarmWindow) {
+    $deadline = [datetime]::UtcNow.AddSeconds(6)
+    do {
+        $frame = Get-OrchardFrame
+        if ($frame -and $frame -ne $PreviousFrame) {
+            $app = Get-OrchardWindow
+            if ($WarmWindow -and ($app.Win -ne $WarmWindow.Win -or $app.Process -ne $WarmWindow.Process)) {
+                throw 'Foreground window changed during retest'
+            }
+            $ui = Invoke-Phone @('shell',"hidumper -s WindowManagerService -a '-w $($app.Win) -inspector'")
+            if ($frame -match "\s+$($app.Process)\s+\d+\s+I\s+" -and
+                ($ui -match '双进程画面一致') -and ($ui -match '^\s*accessibilityText: 42\s*$')) { return }
+        }
+        Start-Sleep -Milliseconds 240
+    } while ([datetime]::UtcNow -lt $deadline)
+    throw 'No new native frame and matching result from the current app'
+}
 function Invoke-OrchardCheck($WarmWindow) {
+    $previousFrame = Get-OrchardFrame
     $previous = @(Get-OrchardLines | Where-Object { $_ -match '^info\|start\|' })
     if ($WarmWindow) {
         $xy = Get-OrchardButton $WarmWindow.Win
@@ -75,7 +98,13 @@ function Invoke-OrchardCheck($WarmWindow) {
                 $first = -1
                 if ($lines[$i] -match '^info\|start\|P6-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
             }
-            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P6') { return $lines[$first..$i] }
+            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P6') {
+                $report = $lines[$first..$i]
+                if (!($report -match '^fail\|' | Where-Object { $_ -notin $controls })) {
+                    Assert-NewFrame $previousFrame $WarmWindow
+                }
+                return $report
+            }
         }
     } while ([datetime]::UtcNow -lt $deadline)
     throw 'No complete report for this launch. Check the foreground display and OrchardLab tag.'
@@ -112,7 +141,7 @@ function Save-OrchardRun($Report, $Name) {
     $Report | Set-Content -Encoding utf8 -LiteralPath "$ProjectRoot\out\logs\phone.txt"
     Assert-OrchardReport $Report
     $limits = @($Report -match '^fail\|') -join ', '
-    Write-Output "$Name · $($Report[0]) · $($checks.Count) required checks passed · $limits"
+    Write-Output "$Name · $($Report[0]) · $($checks.Count) required checks + native frame passed · $limits"
 }
 for ($run = 1; $run -le $Runs; ++$run) {
     $report = @(Invoke-OrchardCheck)

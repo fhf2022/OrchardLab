@@ -215,10 +215,11 @@ extern "C" __attribute__((visibility("default"))) void OrchardProbe(NativeChildP
     r.sendLine("done");
 }
 
-extern "C" __attribute__((visibility("default"))) int OrchardSum(const char* left, const char* right)
+extern "C" __attribute__((visibility("default"))) int OrchardSum(
+    const char* left, const char* right, GuestFrame* frame)
 {
     std::lock_guard lock(addressMutex);
-    return orchard::runSum(left, right);
+    return orchard::runSum(left, right, frame);
 }
 
 // In-process diagnostics only. Never start a guest OS or install signal handlers here.

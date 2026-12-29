@@ -62,6 +62,21 @@ class Result {
   }
 }
 
+class DisplayController extends XComponentController {
+  surface: string = '';
+  refresh: () => void = () => {};
+
+  onSurfaceCreated(id: string): void {
+    this.surface = id;
+    this.refresh();
+  }
+
+  onSurfaceDestroyed(id: string): void {
+    orchard.release(id);
+    if (this.surface === id) this.surface = '';
+  }
+}
+
 @Entry
 @Component
 struct Index {
@@ -76,9 +91,19 @@ struct Index {
   @State right: string = '25';
   @State answer: string = '';
   @State sampleNote: string = '';
+  @State painted: boolean = false;
+  private display: DisplayController = new DisplayController();
 
   aboutToAppear(): void {
+    this.display.refresh = () => { this.presentFrame(); };
     this.check();
+  }
+
+  presentFrame(): void {
+    this.painted = false;
+    if (!this.answer.length || !this.display.surface.length) return;
+    this.painted = orchard.present(this.display.surface);
+    this.sampleNote = this.painted ? '双进程画面一致，已完成 4 次时间服务调用' : '画面提交失败，请重新运行';
   }
 
   valid(): boolean {
@@ -95,7 +120,8 @@ struct Index {
       const value: number = await orchard.sum(this.left, this.right);
       if (value >= 0) {
         this.answer = value.toString();
-        this.sampleNote = '两次结果一致，已完成 4 次时间服务调用';
+        this.sampleNote = '正在连接显示窗口';
+        this.presentFrame();
       } else {
         this.sampleNote = value === -1 ? '请输入 0 至 9999 的整数' : '运行失败，请重新检测';
       }
@@ -200,9 +226,15 @@ struct Index {
         Text('+').fontSize(22).fontColor('#D1EEE0')
         this.operand(false)
         Text('=').fontSize(22).fontColor('#D1EEE0')
-        Text(this.answer || '—').id('guest-answer').layoutWeight(1.15)
-          .maxLines(1).minFontSize(17).maxFontSize(28).textAlign(TextAlign.Center)
-          .fontWeight(FontWeight.Bold).fontColor('#D4FF97')
+        Stack() {
+          XComponent({ id: 'orchard-frame', type: XComponentType.TEXTURE, controller: this.display })
+            .id('guest-answer').width('100%').aspectRatio(272 / 96)
+            .opacity(this.answer.length && this.painted ? 1 : 0)
+            .accessibilityText(this.answer)
+          if (!this.answer.length || !this.painted) {
+            Text('—').fontSize(24).fontColor('#D4FF97')
+          }
+        }.layoutWeight(1.45).height(52)
       }.width('100%')
       Text(this.sampleNote).fontSize(13).lineHeight(20).fontColor('#D4E9DD')
       Button(this.computing ? '正在运行…' : '运行样本')
@@ -219,7 +251,7 @@ struct Index {
           Row() {
             Text('果园实验室').fontColor('#133D33').fontSize(26).fontWeight(FontWeight.Bold)
             Blank()
-            Text('P6').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+            Text('P6.1').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
           }.width('100%')
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}  ·  原生 HAP`)
             .fontSize(14).fontColor('#536963')

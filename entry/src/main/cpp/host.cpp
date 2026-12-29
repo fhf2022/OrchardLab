@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <AbilityKit/native_child_process.h>
+#include "display.h"
+#include <charconv>
 #include <hilog/log.h>
 #include <napi/native_api.h>
 #include <dlfcn.h>
@@ -12,11 +14,14 @@
 
 namespace {
 using Clock = std::chrono::steady_clock;
+// Only N-API completion and surface callbacks touch the last verified frame.
+std::unique_ptr<GuestFrame> latest;
 
 struct Job {
     napi_async_work work{};
     napi_deferred deferred{};
     bool interactive = false;
+    std::unique_ptr<GuestFrame> frame;
     char operands[2][5]{};
     int result = -2;
     std::string output;
@@ -48,10 +53,13 @@ void execute(napi_env, void* opaque)
 {
     auto& job = *static_cast<Job*>(opaque);
     if (job.interactive) {
-        using Sum = int (*)(const char*, const char*);
+        using Sum = int (*)(const char*, const char*, GuestFrame*);
         auto* library = core();
         auto sum = library ? reinterpret_cast<Sum>(dlsym(library, "OrchardSum")) : nullptr;
-        if (sum) job.result = sum(job.operands[0], job.operands[1]);
+        if (sum) {
+            job.frame = std::make_unique<GuestFrame>();
+            job.result = sum(job.operands[0], job.operands[1], job.frame.get());
+        }
         return;
     }
     job.add("info|start|P6-" + std::to_string(Clock::now().time_since_epoch().count()));
@@ -109,6 +117,8 @@ void finish(napi_env env, napi_status status, void* opaque)
     std::unique_ptr<Job> job(static_cast<Job*>(opaque));
     napi_value result{};
     if (job->interactive) {
+        if (status == napi_ok && job->result >= 0) latest = std::move(job->frame);
+        else latest.reset();
         napi_create_int32(env, status == napi_ok ? job->result : -2, &result);
     } else {
         if (status != napi_ok) job->add("fail|worker|cancelled");
@@ -163,11 +173,40 @@ napi_value sum(napi_env env, napi_callback_info info)
     return queueJob(env, std::move(job));
 }
 
+uint64_t surfaceId(napi_env env, napi_callback_info info)
+{
+    char text[32]{};
+    napi_value arg{};
+    size_t count = 1, length = 0;
+    if (napi_get_cb_info(env, info, &count, &arg, nullptr, nullptr) != napi_ok || !count ||
+        napi_get_value_string_utf8(env, arg, text, sizeof text, &length) != napi_ok ||
+        !length || length > 20) return 0;
+    uint64_t id = 0;
+    const auto parsed = std::from_chars(text, text + length, id);
+    return parsed.ec == std::errc{} && parsed.ptr == text + length ? id : 0;
+}
+napi_value present(napi_env env, napi_callback_info info)
+{
+    const auto id = surfaceId(env, info);
+    napi_value result{};
+    napi_get_boolean(env, id && latest && orchard::display::present(id, *latest), &result);
+    return result;
+}
+napi_value release(napi_env env, napi_callback_info info)
+{
+    orchard::display::release(surfaceId(env, info));
+    napi_value result{};
+    napi_get_undefined(env, &result);
+    return result;
+}
+
 napi_value init(napi_env env, napi_value exports)
 {
     napi_property_descriptor methods[] = {
         {"run", nullptr, run, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"sum", nullptr, sum, nullptr, nullptr, nullptr, napi_default, nullptr}
+        {"sum", nullptr, sum, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"present", nullptr, present, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"release", nullptr, release, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
     napi_define_properties(env, exports, sizeof methods / sizeof methods[0], methods);
     return exports;
