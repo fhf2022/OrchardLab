@@ -39,7 +39,41 @@ struct Packet {
 struct Slot {
     std::atomic<uint32_t> turn{0};
     Packet packet{};
+    uint32_t before = 0x1234abcd;
+    GuestFrame frame{};
+    uint32_t after = 0xfedc4321;
 };
+static_assert(sizeof(GuestFrame) == ORCHARD_WIDTH * ORCHARD_HEIGHT * 4);
+
+// The parent never draws the answer. Read seven sample points per digit
+// independently and check that no pixels fall outside the two-color palette.
+bool validFrame(const Slot& slot, int number)
+{
+    if (slot.before != 0x1234abcd || slot.after != 0xfedc4321 || number < 0 || number > 19998) return false;
+    const auto& pixels = slot.frame.pixels;
+    unsigned lit = 0;
+    for (const auto& row : pixels) {
+        for (auto color : row) {
+            if (color == ORCHARD_LIGHT) ++lit;
+            else if (color != ORCHARD_DARK) return false;
+        }
+    }
+    constexpr uint8_t digits[] = {0x3f,0x06,0x5b,0x4f,0x66,0x6d,0x7d,0x07,0x7f,0x6f};
+    constexpr int points[][3] = {{26,10,306},{43,28,261},{43,66,261},{26,85,306},
+                                  {8,66,261},{8,28,261},{26,48,272}};
+    const int count = number >= 10000 ? 5 : number >= 1000 ? 4 : number >= 100 ? 3 : number >= 10 ? 2 : 1;
+    unsigned expected = 0;
+    for (int i = 0; i < count; ++i, number /= 10) {
+        const int left = ORCHARD_WIDTH / 2 + count * 26 - 52 * (i + 1);
+        const auto mask = digits[number % 10];
+        for (unsigned k = 0; k < 7; ++k) {
+            const bool on = (mask >> k) & 1;
+            if ((pixels[points[k][1]][left + points[k][0]] == ORCHARD_LIGHT) != on) return false;
+            if (on) expected += points[k][2];
+        }
+    }
+    return expected == lit;
+}
 static_assert(std::atomic<uint32_t>::is_always_lock_free);
 struct Worker {
     int channel = -1;
@@ -113,8 +147,9 @@ int readScale(GuestTimebase* scale)
     memcpy(scale, reinterpret_cast<const void*>(output + offsetof(Reply, ratio)), sizeof *scale);
     return 0;
 }
-struct GuestApi { uintptr_t slots[2]; };
-static_assert(sizeof(GuestTime) == 16 && sizeof(GuestTimebase) == 8 && sizeof(GuestApi) == 16);
+GuestFrame* clientFrame() { return &currentSlot->frame; }
+struct GuestApi { uintptr_t slots[importCount]; };
+static_assert(sizeof(GuestTime) == 16 && sizeof(GuestTimebase) == 8 && sizeof(GuestApi) == 24);
 extern "C" int orchard_enter_main(int, const char* const*, const char* const*, const char* const*, const GuestApi*);
 
 int enterMain(const GuestLaunch& launch, unsigned index)
@@ -124,9 +159,12 @@ int enterMain(const GuestLaunch& launch, unsigned index)
     if (p[0] != idroid::vm::kGuestLo || p[1] != 3 || p[5] || p[7] || p[9]) return -2;
     const auto* argv = reinterpret_cast<const char* const*>(p + 2);
     GuestApi imports{};
-    for (unsigned i = 0; i < 2; ++i) {
-        imports.slots[i] = launch.imports[i] == TimeImport::Clock ?
-            reinterpret_cast<uintptr_t>(&readClock) : reinterpret_cast<uintptr_t>(&readScale);
+    for (unsigned i = 0; i < importCount; ++i) {
+        switch (launch.imports[i]) {
+            case GuestImport::Clock: imports.slots[i] = reinterpret_cast<uintptr_t>(&readClock); break;
+            case GuestImport::Scale: imports.slots[i] = reinterpret_cast<uintptr_t>(&readScale); break;
+            case GuestImport::Frame: imports.slots[i] = reinterpret_cast<uintptr_t>(&clientFrame); break;
+        }
     }
     return orchard_enter_main(static_cast<int>(p[1]), argv, argv + 4, argv + 6, &imports);
 }
@@ -219,7 +257,7 @@ bool finish(const Worker& worker, int expectedExit)
 }
 }
 
-WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch)
+WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* frame)
 {
     WorkerResult result;
     result.error = idroid::shm::try_init();
@@ -296,6 +334,18 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch)
         if (!finish(workers[i], earlyExit && !i ? earlyCode : 0)) ok = false;
     }
     result.reaped = ok;
+    if (ok && !result.error) {
+        // The acquire of the last packet and waitpid precede all CPU reads.
+        for (unsigned i = earlyExit ? 1 : 0; i < 2; ++i) {
+            if (validFrame(*workers[i].slot, result.values[i])) ++result.frames;
+            else result.error = EIO;
+        }
+        if (launch.interactive && result.frames == 2) {
+            const auto& first = workers[0].slot->frame;
+            if (memcmp(&first, &workers[1].slot->frame, sizeof first) != 0) result.error = EIO;
+            else if (frame) memcpy(frame, &first, sizeof first);
+        }
+    }
     result.retries = ports.retries;
     result.rightsReleased = ports.close();
     result.isolated = ok && !result.error && *tag == parentTag && sawDisconnect == earlyExit;

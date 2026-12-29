@@ -35,7 +35,7 @@ struct Imports {
     bool library = false;
 };
 
-// Only the layout emitted for this project's tiny two-function tbd is supported.
+// Only the layout emitted for this project's tiny three-function tbd is supported.
 // No dependency path or symbol is passed to the host's dynamic linker.
 bool tables(Bytes file, uint64_t codeEnd, Imports& out)
 {
@@ -76,11 +76,11 @@ bool tables(Bytes file, uint64_t codeEnd, Imports& out)
                 if (s[64] == 8) { // S_SYMBOL_STUBS
                     if (out.stubs != UINT32_MAX || !named({s, 16}, 0, "__stubs") ||
                         !named({s + 16, 16}, 0, "__TEXT") || codeEnd != offset ||
-                        size != 24 || read<uint32_t>(s + 72) != 12) return false;
+                        size != importCount * 12 || read<uint32_t>(s + 72) != 12) return false;
                     out.stubs = read<uint32_t>(s + 68);
                 } else if (s[64] == 7) { // S_LAZY_SYMBOL_POINTERS
                     if (out.lazy != UINT32_MAX || !named({s, 16}, 0, "__la_symbol_ptr") ||
-                        !named({s + 16, 16}, 0, "__DATA") || size != 16) return false;
+                        !named({s + 16, 16}, 0, "__DATA") || size != importCount * 8) return false;
                     out.lazy = read<uint32_t>(s + 68);
                 } else continue;
                 if (offset > file.size() || size > file.size() - offset ||
@@ -89,18 +89,18 @@ bool tables(Bytes file, uint64_t codeEnd, Imports& out)
         }
     }
     return out.library && cursor == h.sizeofcmds && out.symbols.fits(file, 16) &&
-        out.strings.fits(file, 1) && out.indirect.fits(file, 4) && out.indirect.count >= 4 &&
-        out.firstUndefined <= out.symbols.count && out.undefinedCount == 3 &&
+        out.strings.fits(file, 1) && out.indirect.fits(file, 4) && out.indirect.count >= 2 * importCount &&
+        out.firstUndefined <= out.symbols.count && out.undefinedCount == importCount + 1 &&
         out.undefinedCount <= out.symbols.count - out.firstUndefined &&
-        out.stubs <= out.indirect.count - 2 && out.lazy <= out.indirect.count - 2 &&
-        out.stubs + 2 <= out.lazy;
+        out.stubs <= out.indirect.count - importCount && out.lazy <= out.indirect.count - importCount &&
+        out.stubs + importCount <= out.lazy;
 }
 
-bool resolve(Bytes file, const Imports& t, TimeImport (&slots)[2])
+bool resolve(Bytes file, const Imports& t, GuestImport (&slots)[importCount])
 {
     const auto strings = file.subspan(t.strings.offset, t.strings.count);
     const auto* indirect = file.data() + t.indirect.offset;
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned i = 0; i < importCount; ++i) {
         const auto index = read<uint32_t>(indirect + 4ull * (t.stubs + i));
         if (index != read<uint32_t>(indirect + 4ull * (t.lazy + i)) ||
             index < t.firstUndefined || index - t.firstUndefined >= t.undefinedCount) return false;
@@ -108,15 +108,17 @@ bool resolve(Bytes file, const Imports& t, TimeImport (&slots)[2])
         // External undefined symbol, no section, first and only library.
         if (n[4] != 1 || n[5] != 0 || n[7] != 1) return false;
         const auto offset = read<uint32_t>(n);
-        if (named(strings, offset, "_gettimeofday")) slots[i] = TimeImport::Clock;
-        else if (named(strings, offset, "_mach_timebase_info")) slots[i] = TimeImport::Scale;
+        if (named(strings, offset, "_gettimeofday")) slots[i] = GuestImport::Clock;
+        else if (named(strings, offset, "_mach_timebase_info")) slots[i] = GuestImport::Scale;
+        else if (named(strings, offset, "_orchard_framebuffer")) slots[i] = GuestImport::Frame;
         else return false;
+        for (unsigned j = 0; j < i; ++j) if (slots[j] == slots[i]) return false;
     }
-    return slots[0] != slots[1];
+    return true;
 }
 }
 
-bool bindTimeImports(Bytes file, uint64_t codeEnd, TimeImport (&slots)[2])
+bool bindImports(Bytes file, uint64_t codeEnd, GuestImport (&slots)[importCount])
 {
     Imports t;
     return tables(file, codeEnd, t) && resolve(file, t, slots);
@@ -125,7 +127,7 @@ bool bindTimeImports(Bytes file, uint64_t codeEnd, TimeImport (&slots)[2])
 bool testImportErrors(Bytes file, uint64_t codeEnd)
 {
     Imports t;
-    TimeImport slots[2];
+    GuestImport slots[importCount];
     if (!tables(file, codeEnd, t) || !resolve(file, t, slots)) return false;
     // Negative tests operate on a short-lived data copy of the built-in fixture.
     std::vector<uint8_t> copy(file.begin(), file.end());
@@ -135,12 +137,12 @@ bool testImportErrors(Bytes file, uint64_t codeEnd)
     const auto symbol = t.symbols.offset + 16ull * index;
     const auto name = t.strings.offset + read<uint32_t>(copy.data() + symbol);
     copy[name] = '?';
-    if (bindTimeImports(copy, codeEnd, slots)) return false;
+    if (bindImports(copy, codeEnd, slots)) return false;
     copy[name] = file[name];
     memcpy(copy.data() + stub, &t.symbols.count, 4);
     memcpy(copy.data() + lazy, &t.symbols.count, 4);
-    if (bindTimeImports(copy, codeEnd, slots)) return false;
+    if (bindImports(copy, codeEnd, slots)) return false;
     memcpy(copy.data() + stub, file.data() + stub, 4);
-    return !bindTimeImports(copy, codeEnd, slots) && !bindTimeImports(file, codeEnd + 4, slots);
+    return !bindImports(copy, codeEnd, slots) && !bindImports(file, codeEnd + 4, slots);
 }
 } // namespace orchard

@@ -73,9 +73,9 @@ function Invoke-OrchardCheck($WarmWindow) {
         for ($i = 0; $i -lt $lines.Count; ++$i) {
             if ($lines[$i] -match '^info\|start\|') {
                 $first = -1
-                if ($lines[$i] -match '^info\|start\|P5-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
+                if ($lines[$i] -match '^info\|start\|P6-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
             }
-            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P5') { return $lines[$first..$i] }
+            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P6') { return $lines[$first..$i] }
         }
     } while ([datetime]::UtcNow -lt $deadline)
     throw 'No complete report for this launch. Check the foreground display and OrchardLab tag.'
@@ -86,7 +86,7 @@ $checks = @('page','abi','atomics','self','macho','invalid','mapped','overlap',
     'exclude','allocate','release','compact','replay','large','reclaim','samecode','native',
     'kernelargs','stacklimits','client','gateway','reply','guard','fork','workers','ipc','private','reaped',
     'disconnect','arena','recycle','unmap','ports','messages','rights','retry','guest','launch','badarg','imports',
-    'binding','bindguard','interactive')
+    'binding','bindguard','interactive','frames')
 $controls = @('fail|child|NCP=16010004','fail|address|errno=17')
 if ($RequireOriginal) {
     $checks += @('child','address','transport')

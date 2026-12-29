@@ -54,7 +54,7 @@ void execute(napi_env, void* opaque)
         if (sum) job.result = sum(job.operands[0], job.operands[1]);
         return;
     }
-    job.add("info|start|P5-" + std::to_string(Clock::now().time_since_epoch().count()));
+    job.add("info|start|P6-" + std::to_string(Clock::now().time_since_epoch().count()));
     using CheckSupport = bool (*)();
     auto supported = reinterpret_cast<CheckSupport>(dlsym(RTLD_DEFAULT, "OH_Ability_IsNativeChildProcessSupported"));
     if (supported) job.add(supported() ? "info|support|true" : "info|support|false");
@@ -112,7 +112,7 @@ void finish(napi_env env, napi_status status, void* opaque)
         napi_create_int32(env, status == napi_ok ? job->result : -2, &result);
     } else {
         if (status != napi_ok) job->add("fail|worker|cancelled");
-        job->add("info|end|P5");
+        job->add("info|end|P6");
         napi_create_string_utf8(env, job->output.c_str(), job->output.size(), &result);
     }
     napi_resolve_deferred(env, job->deferred, result);

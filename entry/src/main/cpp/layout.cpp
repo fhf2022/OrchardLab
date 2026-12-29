@@ -143,7 +143,7 @@ bool matchesNative(Bytes code, const uint8_t* begin, const uint8_t* end, uintptr
 {
     const auto start = reinterpret_cast<uintptr_t>(begin);
     const auto limit = reinterpret_cast<uintptr_t>(end);
-    std::array<uint8_t, 512> bytes{};
+    std::array<uint8_t, 4096> bytes{};
     if (limit <= start || limit - start != code.size() || code.size() > bytes.size() || start != entry) return false;
     iovec local{bytes.data(), code.size()}, remote{reinterpret_cast<void*>(start), code.size()};
     return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(code.size()) &&
@@ -382,7 +382,7 @@ static int prepareGuest(GuestLaunch& launch, const char* const (&inputs)[3][2], 
     Image image;
     if (!decode(data, image) || image.serviceBytes || image.count != 4) return ENOEXEC;
     const auto codeEnd = image.codeOffset + image.codeBytes;
-    if (!bindTimeImports(data, codeEnd, launch.imports)) return ENOEXEC;
+    if (!bindImports(data, codeEnd, launch.imports)) return ENOEXEC;
     if (!launch.interactive) {
         bindChecks = testImportErrors(data, codeEnd);
         if (!bindChecks) return EPROTO;
@@ -410,7 +410,7 @@ static int prepareGuest(GuestLaunch& launch, const char* const (&inputs)[3][2], 
 // One interactive run reserves just the image and stack. The test broker
 // calls both clients with the same inputs in opposite order and only accepts
 // a result when both independent iOS entry calls agree.
-int runSum(const char* left, const char* right)
+int runSum(const char* left, const char* right, GuestFrame* frame)
 {
     for (const char* arg : {left, right}) {
         if (!arg || !*arg || strnlen(arg, 5) > 4 || strspn(arg, "0123456789") != strlen(arg)) return -1;
@@ -423,9 +423,9 @@ int runSum(const char* left, const char* right)
     const char* const args[][2] = {{left, right}, {right, left}, {}};
     bool unused = false;
     if (prepareGuest(launch, args, unused)) return -2;
-    const auto r = runWorkers(false, launch);
+    const auto r = runWorkers(false, launch, frame);
     if (r.error || !r.isolated || !r.reaped || !r.rightsReleased || !r.released || !r.recycled ||
-        r.imports != 4 || r.messages != 4 || r.replies != 4 || r.values[0] != r.values[1] ||
+        r.imports != 4 || r.frames != 2 || r.messages != 4 || r.replies != 4 || r.values[0] != r.values[1] ||
         r.values[0] < 0 || r.values[0] > 19998) return -2;
     return r.values[0];
 }
@@ -488,7 +488,7 @@ CompactResult inspectCompact()
         GuestLaunch launch;
         constexpr const char* inputs[][2] = {{"17", "25"}, {"123", "456"}, {"19x", "8"}};
         if (result.layout) result.error = prepareGuest(launch, inputs, result.bindChecks);
-        result.scaleFirst = launch.imports[0] == TimeImport::Scale;
+        memcpy(result.imports, launch.imports, sizeof launch.imports);
         result.guestBytes = launch.codeBytes;
         if (result.guestBytes) {
             result.workers = runWorkers(false, launch);
@@ -496,7 +496,8 @@ CompactResult inspectCompact()
                 const auto recovery = runWorkers(true, launch);
                 result.disconnect = recovery.reaped && recovery.isolated && recovery.replies == 9 &&
                     recovery.messages == 9 && recovery.retries == 9 && recovery.recycled &&
-                    recovery.imports == 4 && recovery.values[0] == -1 && recovery.values[1] == 579 &&
+                    recovery.imports == 4 && recovery.frames == 1 &&
+                    recovery.values[0] == -1 && recovery.values[1] == 579 &&
                     recovery.released && recovery.rightsReleased;
             }
         }

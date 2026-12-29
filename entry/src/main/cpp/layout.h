@@ -5,6 +5,7 @@
 #include <span>
 
 extern "C" int orchard_guest_main(int, const char* const*, const char* const*, const char* const*);
+struct GuestFrame;
 
 namespace orchard {
 inline constexpr uintptr_t stackTop = 0x170000000ull;
@@ -59,6 +60,7 @@ struct WorkerResult {
     unsigned messages = 0;
     unsigned retries = 0;
     unsigned imports = 0;
+    unsigned frames = 0;
     int values[2] = {-1, -1};
     bool rejectedInput = false;
     bool recycled = false;
@@ -69,17 +71,18 @@ struct WorkerResult {
     bool reaped = false;
     int error = 0;
 };
-enum class TimeImport { Clock, Scale };
+enum class GuestImport { Clock, Scale, Frame };
+inline constexpr unsigned importCount = 3;
 struct GuestLaunch {
     uintptr_t stacks[3]{};
     size_t codeBytes = 0;
-    TimeImport imports[2]{};
+    GuestImport imports[importCount]{};
     bool interactive = false;
 };
-bool bindTimeImports(std::span<const uint8_t> file, uint64_t codeEnd, TimeImport (&imports)[2]);
+bool bindImports(std::span<const uint8_t> file, uint64_t codeEnd, GuestImport (&imports)[importCount]);
 bool testImportErrors(std::span<const uint8_t> file, uint64_t codeEnd);
-WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch);
-int runSum(const char* left, const char* right);
+WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* frame = nullptr);
+int runSum(const char* left, const char* right, GuestFrame* frame = nullptr);
 
 struct CompactResult {
     bool reserved = false;
@@ -88,7 +91,7 @@ struct CompactResult {
     bool released = false;
     size_t guestBytes = 0;
     bool bindChecks = false;
-    bool scaleFirst = false;
+    GuestImport imports[importCount]{};
     WorkerResult workers;
     bool disconnect = false;
     int error = 0;

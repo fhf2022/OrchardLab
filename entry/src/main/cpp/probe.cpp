@@ -111,8 +111,14 @@ void addressSpace(const Report& r)
             const auto& workers = compact.workers;
             r.check("guest", compact.guestBytes != 0, compact.error,
                     "LC_MAIN · " + std::to_string(compact.guestBytes) + " B");
-            r.check("binding", compact.guestBytes != 0, compact.error, compact.scaleFirst ?
-                "Mach → BSD" : "BSD → Mach");
+            std::string order;
+            for (auto symbol : compact.imports) {
+                if (!order.empty()) order += " → ";
+                order += symbol == orchard::GuestImport::Clock ? "BSD" :
+                    symbol == orchard::GuestImport::Scale ? "Mach" : "Frame";
+            }
+            r.check("binding", compact.guestBytes != 0, compact.error, order);
+            r.check("frames", workers.frames == 2, workers.error, "2 × 272 × 96 · BGRA");
             r.check("bindguard", compact.bindChecks, compact.error, "4 / 4");
             r.check("launch", workers.values[0] == 42 && workers.values[1] == 579, workers.error,
                     std::to_string(workers.values[0]) + " / " + std::to_string(workers.values[1]));

@@ -13,6 +13,7 @@ const labels: Map<string, string> = new Map<string, string>([
   ['badarg', '非数字参数拒绝'],
   ['imports', 'iOS 入口调用 BSD 与 Mach 时间函数'],
   ['interactive', '独立运行与输入边界'],
+  ['frames', '工作进程绘制帧与像素校验'],
   ['binding', 'Mach-O 导入槽位顺序'], ['bindguard', '异常符号表与入口拒绝'],
   ['client', '直接调用样本的指令比对'], ['gateway', 'ARM64 寄存器与条件标志'],
   ['reply', '直接分发结果读回'], ['guard', '越界及未支持的服务拒绝'],
@@ -218,7 +219,7 @@ struct Index {
           Row() {
             Text('果园实验室').fontColor('#133D33').fontSize(26).fontWeight(FontWeight.Bold)
             Blank()
-            Text('P5.3').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+            Text('P6').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
           }.width('100%')
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}  ·  原生 HAP`)
             .fontSize(14).fontColor('#536963')
