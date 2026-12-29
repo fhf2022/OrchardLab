@@ -82,6 +82,18 @@ DevEco Clang 对同一份 `tests/fixture.c` 分别使用 iOS ARM64 和鸿蒙 ARM
 
 在分段和 68 GiB 连续布局内都复核了启动栈。当前版本五轮冷启动，每轮 31 项必检通过。随后在同一进程中通过界面连续点五次“重新检测”，每轮起始标记不同，其余 39 条记录逐条相同。界面统计包括额外的核心库加载，显示 32 项通过。两条失败记录分别是原生子进程关闭、原始 92 GiB 地址区间冲突。
 
-### 下一阶段的条件
+### P2 结束时的条件
 
 完整启动需要系统支持独立原生进程，先在子进程中复验收窄后的地址预留、报告回传和共享页，再评估真实系统调用陷入和客体运行时。该手机的能力查询与启动错误一致，尚不能验证这条路径。当前测试没有运行固件、dyld、launchd 或第三方 iOS 应用。没有引入安卓兼容层。
+
+## P3 · ARM64 直接分发
+
+参照 ParallelWin 的[会话入口](https://github.com/hackeris/ParallelWin/blob/a7711ff9b27ffa3bc89aa28766fc5b536a3d7389/native/session/child_entry.cpp#L102-L166)与[直接服务分发](https://github.com/hackeris/ParallelWin/blob/a7711ff9b27ffa3bc89aa28766fc5b536a3d7389/patches/0042-native-arm64-service-dispatch.patch)。该项目在[清单](https://github.com/hackeris/ParallelWin/blob/a7711ff9b27ffa3bc89aa28766fc5b536a3d7389/entry/src/main/module.json5#L6)中只声明 tablet 和 2in1。启动会话与选择服务入口是两个独立问题。本阶段只复用设计思路，新增自编的 Darwin 客户端和回调。
+
+1. 从 `tests/service.S` 面向两种目标独立汇编。手机比对 Mach-O 中 `__TEXT,__orchard` 与签名 ELF 中的对应节，264 字节一致。
+2. 调用 ELF 内的测试函数。它将实际的 x16、x0、x1 和 NZCV 交给 C++ 回调。回调只允许向指定的 64 字节区域写入两种时间服务的结果，使用上游分发器，再把寄存器结果和条件标志恢复给调用方。
+3. 测试函数核对直接 BSD、间接 BSD、Mach 返回值和栈指针。越界的 16 字节写入返回 EFAULT，未知服务返回 ENOSYS，两次错误均置进位，末尾哨兵保持不变。没有动态生成代码或运行外部二进制。
+
+五轮冷启动各通过 35 项必检，原生子进程和 92 GiB 连续地址预留仍失败。该调用样本在编译时就使用显式服务入口，尚未验证一般未修改 Mach-O 的系统调用陷入。
+
+另做了常亮验证。撤掉 HDC 调试锁后，系统只剩本应用窗口的 SCREEN 锁。静置超过 600 秒，电源服务仍为 AWAKE，上次息屏时间不变。

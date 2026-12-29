@@ -38,9 +38,9 @@ function Invoke-OrchardCheck {
         for ($i = 0; $i -lt $lines.Count; ++$i) {
             if ($lines[$i] -match '^info\|start\|') {
                 $first = -1
-                if ($lines[$i] -match '^info\|start\|P2-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
+                if ($lines[$i] -match '^info\|start\|P3-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
             }
-            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P2') { return $lines[$first..$i] }
+            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P3') { return $lines[$first..$i] }
         }
     } while ([datetime]::UtcNow -lt $deadline)
     throw 'No complete report for this launch. Check the foreground display and OrchardLab tag.'
@@ -49,7 +49,7 @@ function Invoke-OrchardCheck {
 $checks = @('page','abi','atomics','self','macho','invalid','mapped','overlap',
     'image','stack','cache','comm','heap','bsd','mach','bounds','direct','indirect','machframe','errorframe',
     'exclude','allocate','release','compact','replay','large','reclaim','samecode','native',
-    'kernelargs','stacklimits')
+    'kernelargs','stacklimits','client','gateway','reply','guard')
 if ($LayoutOnly) {
     Write-Output 'Scope: fixture and handler checks only. Guest boot not tested.'
 } else {

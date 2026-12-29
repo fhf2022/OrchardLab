@@ -28,7 +28,6 @@ using Bytes = std::span<const uint8_t>;
 
 // Match the stack constants in loader.cpp. The shared-cache interval is a sample.
 constexpr size_t stack = (8ull << 20) + kPage;
-constexpr uintptr_t stackTop = 0x170000000ull;
 constexpr Region plan[] = {
     {kGuestLo, 16ull << 20, "image", "16 MiB"},
     {stackTop - stack, stack, "stack", "8 MiB + guard"},
@@ -133,22 +132,24 @@ struct Image {
     unsigned count = 0;
     uint64_t entry = 0;
     uint64_t codeOffset = 0, codeBytes = 0;
+    uint64_t serviceOffset = 0, serviceBytes = 0;
 };
+}
 
-// Compare the complete Mach-O __text section with the separately linked ELF section.
+// Compare a complete Mach-O code section with its separately linked ELF section.
 // Only the named ELF function in the installed HAP can ever be called.
-bool matchesNative(Bytes code)
+bool matchesNative(Bytes code, const uint8_t* begin, const uint8_t* end, uintptr_t entry)
 {
-    const auto start = reinterpret_cast<uintptr_t>(__start_orchard_entry);
-    const auto limit = reinterpret_cast<uintptr_t>(__stop_orchard_entry);
+    const auto start = reinterpret_cast<uintptr_t>(begin);
+    const auto limit = reinterpret_cast<uintptr_t>(end);
     std::array<uint8_t, 512> bytes{};
-    if (limit <= start || limit - start != code.size() || code.size() > bytes.size() ||
-        start != reinterpret_cast<uintptr_t>(&orchard_main)) return false;
+    if (limit <= start || limit - start != code.size() || code.size() > bytes.size() || start != entry) return false;
     iovec local{bytes.data(), code.size()}, remote{reinterpret_cast<void*>(start), code.size()};
     return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(code.size()) &&
         memcmp(bytes.data(), code.data(), code.size()) == 0;
 }
 
+namespace {
 // Exercise the same x16 decoder that handles guest traps. An ordinary N-API worker
 // has no iDroid signal stack, so supply an explicit frame with no ThreadHost.
 void testFrames(LayoutResult& result, uint64_t page)
@@ -228,7 +229,7 @@ void testStack(LayoutResult& result)
 
 // Exercise the unmodified iDroid handlers on one private page of the test stack.
 // These calls neither register a signal handler nor transfer control to Mach-O code.
-void timeServices(LayoutResult& result)
+void timeServices(LayoutResult& result, Bytes client)
 {
     using namespace idroid;
     constexpr uint64_t page = stackTop - kPage;
@@ -255,6 +256,7 @@ void timeServices(LayoutResult& result)
     args[0] = kGuestLo - 1;
     result.bounds = trap::bsd(context, gen::B_gettimeofday, args).err == darwin::EFAULT_;
     if (result.bsdTime && result.machTime && result.bounds) testFrames(result, page);
+    if (result.nativeResult) testDirect(result, client);
 }
 
 template<typename T>
@@ -298,12 +300,15 @@ bool decode(Bytes data, Image& image)
             if (count > (length - 72) / 80) return false;
             for (uint32_t j = 0; j < count; ++j) {
                 const auto* section = cmd + 72 + j * 80;
-                if (memcmp(section, "__text", 7) || memcmp(section + 16, "__TEXT", 7)) continue;
-                if (image.codeBytes || seg.addr != kGuestLo || seg.offset != 0) return false;
-                image.codeOffset = field<uint32_t>(section + 48);
-                image.codeBytes = field<uint64_t>(section + 40);
-                if (image.codeOffset > seg.bytes || image.codeBytes > seg.bytes - image.codeOffset ||
-                    field<uint64_t>(section + 32) != seg.addr + image.codeOffset) return false;
+                const bool service = !memcmp(section, "__orchard", 10);
+                if ((!service && memcmp(section, "__text", 7)) || memcmp(section + 16, "__TEXT", 7)) continue;
+                auto& offset = service ? image.serviceOffset : image.codeOffset;
+                auto& bytes = service ? image.serviceBytes : image.codeBytes;
+                if (bytes || seg.addr != kGuestLo || seg.offset != 0) return false;
+                offset = field<uint32_t>(section + 48);
+                bytes = field<uint64_t>(section + 40);
+                if (!bytes || bytes % 4 || offset % 4 || offset > seg.bytes || bytes > seg.bytes - offset ||
+                    field<uint64_t>(section + 32) != seg.addr + offset) return false;
             }
             end = seg.addr + seg.length;
             image.segments[image.count++] = seg;
@@ -320,7 +325,8 @@ bool decode(Bytes data, Image& image)
     return ios && cursor == h.sizeofcmds && image.count > 0 && text.addr == kGuestLo &&
            text.offset == 0 && image.entry >= m::kHeaderSize + h.sizeofcmds &&
            image.entry % 4 == 0 && image.entry == image.codeOffset &&
-           image.codeBytes >= 4 && image.codeBytes % 4 == 0;
+           image.codeBytes >= 4 && image.serviceBytes >= 4 &&
+           image.serviceOffset >= image.codeOffset + image.codeBytes;
 }
 }
 
@@ -357,7 +363,9 @@ static LayoutResult loadSample()
     Image image, invalid;
     if (!decode(data, image)) { result.error = ENOEXEC; return result; }
     result.segments = image.count;
-    if (matchesNative(data.subspan(image.codeOffset, image.codeBytes))) result.matchedBytes = image.codeBytes;
+    if (matchesNative(data.subspan(image.codeOffset, image.codeBytes), __start_orchard_entry,
+                      __stop_orchard_entry, reinterpret_cast<uintptr_t>(&orchard_main)))
+        result.matchedBytes = image.codeBytes;
     result.rejectedInvalid = !decode(data.first(31), invalid) && !decode(data.first(data.size() - 1), invalid);
 
     result.rejectedOverlap = testReservation(plan[0]) == EEXIST;
@@ -376,7 +384,7 @@ static LayoutResult loadSample()
         }
     }
     result.loaded = checkedZeroFill;
-    if (result.loaded) timeServices(result);
+    if (result.loaded) timeServices(result, data.subspan(image.serviceOffset, image.serviceBytes));
     return result;
 }
 

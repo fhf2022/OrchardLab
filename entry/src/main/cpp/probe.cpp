@@ -77,6 +77,16 @@ void addressSpace(const Report& r)
                 r.check("machframe", layout.machFrame, 0, "x16 = -89");
                 r.check("errorframe", layout.errorFrame, 0, "x0 = EFAULT · PSTATE.C = 1");
                 if (layout.matchedBytes) r.check("native", layout.nativeResult, 0, "orchard_main");
+                if (layout.nativeResult) {
+                    r.check("client", layout.serviceBytes != 0, 0, std::to_string(layout.serviceBytes) + " B · ARM64");
+                    if (layout.serviceBytes) {
+                        if (layout.serviceStatus)
+                            r.sendLine("fail|gateway|step " + std::to_string(layout.serviceStatus));
+                        else r.sendLine("ok|gateway|x16 · x0 · x1 · NZCV");
+                        r.check("reply", layout.serviceData, 0, "BSD × 2 · Mach × 1");
+                        r.check("guard", layout.serviceGuard, 0, "EFAULT · ENOSYS");
+                    }
+                }
             }
         }
     }

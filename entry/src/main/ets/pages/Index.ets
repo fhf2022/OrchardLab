@@ -9,6 +9,8 @@ const labels: Map<string, string> = new Map<string, string>([
   ['macho', 'Mach-O 样本解析'], ['invalid', '截断样本拒绝'],
   ['samecode', '同源函数的 ARM64 指令逐字节比对'], ['native', '签名原生函数读取分发结果'],
   ['kernelargs', '启动栈参数与对齐'], ['stacklimits', '非法启动栈参数拒绝'],
+  ['client', '直接调用样本的指令比对'], ['gateway', 'ARM64 寄存器与条件标志'],
+  ['reply', '直接分发结果读回'], ['guard', '越界及未支持的服务拒绝'],
   ['mapped', '同时预留与数据读回'], ['overlap', '地址冲突保护'],
   ['bsd', 'BSD 时间服务'], ['mach', 'Mach 时基服务'], ['bounds', '越界请求拒绝'],
   ['direct', 'BSD 直接分发'], ['indirect', 'BSD 间接分发'],
@@ -105,7 +107,7 @@ struct Index {
     Column() {
       Scroll() {
         Column({ space: 16 }) {
-          Text('果园实验室     /     P1 · P2').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+          Text('果园实验室     /     P3 · ARM64 直接分发').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
           Text(this.status).fontSize(27).fontWeight(FontWeight.Bold).fontColor('#103832')
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}`)
             .fontSize(14).fontColor('#536963')

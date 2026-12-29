@@ -5,6 +5,7 @@
 #include <span>
 
 namespace orchard {
+inline constexpr uintptr_t stackTop = 0x170000000ull;
 struct Region {
     uintptr_t base;
     size_t size;
@@ -29,9 +30,15 @@ struct LayoutResult {
     bool nativeResult = false;
     bool stackArgs = false;
     bool stackLimits = false;
+    size_t serviceBytes = 0;
+    unsigned serviceStatus = 0;
+    bool serviceData = false;
+    bool serviceGuard = false;
     int error = 0;
 };
 LayoutResult inspectLayout();
+bool matchesNative(std::span<const uint8_t> code, const uint8_t* begin, const uint8_t* end, uintptr_t entry);
+void testDirect(LayoutResult& result, std::span<const uint8_t> code);
 
 struct SparseResult {
     unsigned availableGiB = 0;
