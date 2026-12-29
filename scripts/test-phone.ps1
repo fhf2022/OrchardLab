@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-param([string]$Target)
+param(
+    [string]$Target,
+    [switch]$LayoutOnly,
+    [ValidateRange(1,20)][int]$Runs = 1,
+    [string]$HapPath = "$PSScriptRoot\..\entry\build\default\outputs\default\entry-default-signed.hap"
+)
 . "$PSScriptRoot\phone-env.ps1"
 $bundle = 'cn.fhf.orchardlab'
-$hap = "$ProjectRoot\entry\build\default\outputs\default\entry-default-signed.hap"
-if (!(Test-Path -LiteralPath $hap)) { throw 'Build a signed debug HAP with DevEco before testing.' }
+if (!(Test-Path -LiteralPath $HapPath -PathType Leaf)) { throw 'Build a signed debug HAP with DevEco before testing.' }
+$hap = (Resolve-Path -LiteralPath $HapPath).Path
 & "$PSScriptRoot\check-hap.ps1" -Path $hap
 $unsigned = $hap.Replace('-signed.hap','-unsigned.hap')
 if ((Test-Path $unsigned) -and (Get-Item $unsigned).LastWriteTimeUtc -gt (Get-Item $hap).LastWriteTimeUtc) {
@@ -20,28 +25,46 @@ function Get-OrchardLines {
 $install = Invoke-Phone @('install','-r',$hap)
 $install | Out-Host
 if (!($install -match 'successfully|install success')) { throw 'HAP install not confirmed' }
-$previous = @(Get-OrchardLines | Where-Object { $_ -match '^info\|start\|' })
-Invoke-Phone @('shell',"aa force-stop $bundle") | Out-Null
-$launch = Invoke-Phone @('shell',"aa start -a EntryAbility -b $bundle")
-$launch | Out-Host
-if (!($launch -match 'success')) { throw 'EntryAbility start failed' }
-
-$deadline = [datetime]::UtcNow.AddSeconds(32)
-do {
-    Start-Sleep -Milliseconds 700
-    $lines = @(Get-OrchardLines)
-    $first = -1
-    for ($i = 0; $i -lt $lines.Count; ++$i) {
-        if ($lines[$i] -match '^info\|start\|P1-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
-        if ($first -ge 0 -and $lines[$i] -eq 'info|end|P1') {
-            $report = $lines[$first..$i]
-            $report | Tee-Object -FilePath "$ProjectRoot\out\logs\phone.txt"
-            if ($report -match '^fail\|') { throw 'Native test reported a failure.' }
-            foreach ($key in @('child','page','abi','atomics','address','self','fork','transport')) {
-                if (!($report -match "^ok\|$key\|")) { throw "Missing check: $key" }
+function Invoke-OrchardCheck {
+    $previous = @(Get-OrchardLines | Where-Object { $_ -match '^info\|start\|' })
+    Invoke-Phone @('shell',"aa force-stop $bundle") | Out-Null
+    $launch = Invoke-Phone @('shell',"aa start -a EntryAbility -b $bundle")
+    if (!($launch -match 'success')) { throw 'EntryAbility start failed' }
+    $deadline = [datetime]::UtcNow.AddSeconds(32)
+    do {
+        Start-Sleep -Milliseconds 700
+        $lines = @(Get-OrchardLines)
+        $first = -1
+        for ($i = 0; $i -lt $lines.Count; ++$i) {
+            if ($lines[$i] -match '^info\|start\|') {
+                $first = -1
+                if ($lines[$i] -match '^info\|start\|P2-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
             }
-            return
+            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P2') { return $lines[$first..$i] }
+        }
+    } while ([datetime]::UtcNow -lt $deadline)
+    throw 'No complete report for this launch. Check the foreground display and OrchardLab tag.'
+}
+
+$checks = @('page','abi','atomics','self','macho','invalid','mapped','overlap',
+    'image','stack','cache','comm','heap','bsd','mach','bounds')
+if ($LayoutOnly) {
+    Write-Output 'Scope: fixture and handler checks only. Guest boot not tested.'
+} else {
+    $checks += @('child','address','fork','transport')
+}
+for ($run = 1; $run -le $Runs; ++$run) {
+    $report = @(Invoke-OrchardCheck)
+    $report | Set-Content -Encoding utf8 -LiteralPath "$ProjectRoot\out\logs\phone.txt"
+    if ($run -eq 1) { $report }
+    foreach ($failure in ($report -match '^fail\|')) {
+        if (!$LayoutOnly -or $failure -notin @('fail|child|NCP=16010004','fail|address|errno=17')) {
+            throw "Run $run failed: $failure"
         }
     }
-} while ([datetime]::UtcNow -lt $deadline)
-throw 'No complete report for this launch. Check the foreground display and OrchardLab tag.'
+    if (!($report -match '^ok\|(library|child)\|')) { throw 'Core library did not run.' }
+    foreach ($key in $checks) {
+        if (@($report -match "^ok\|$key\|").Count -ne 1) { throw "Run $run missing or duplicate check: $key" }
+    }
+    Write-Output "Run $run/$Runs · $($report[0]) · $($checks.Count) required checks passed · $($report -match '^fail\|' -join ', ')"
+}

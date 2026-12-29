@@ -23,3 +23,20 @@
 上游 [vm.cpp](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/kernel/vm.cpp#L217) 在初始化时需要整段预留，后续重置会重新映射这段地址。不能在宿主 UI 进程中直接调用该重置逻辑。上游 [进程模型](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/docs/architecture.md#core-design) 依赖各进程相互隔离的地址空间。目前不启动 launchd，也不下载固件。
 
 参考华为 [进程模型](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/process-model-overview/) 和 [原生子进程错误码](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/capi-native-child-process-h/)。
+
+## P2 · 分段装载和时间服务
+
+同一台手机，2026-12-30（北京时间）。使用 `./scripts/test-phone.ps1 -LayoutOnly -Runs 5`。五轮冷启动都通过 16 项必检，并在每轮留下相同的两条失败记录。必检数量不含额外确认的核心库加载和仅供参考的能力查询。
+
+| 范围 | 实测结果 |
+| --- | --- |
+| Mach-O 解析 | DevEco 工具链从本仓库 C 文件构建 49,416 字节样本。调用上游 macho.h 辅助函数，解析出 3 个装载段，拒绝两种截断样本 |
+| 同时预留 | 主程序、栈、共享缓存抽样区、共享页、堆五处同时用 MAP_FIXED_NOREPLACE 预留。重复占用主程序区返回 EEXIST，全部释放后逐一预留成功 |
+| 复制和读回 | 仅对样本段和测试栈页临时开放写入。段写入后改为只读，逐字节比对文件内容与剩余的零填充区。没有可执行映射 |
+| BSD | 直接调用上游 gettimeofday，将结果写入测试栈。读回的秒值在宿主两次取时之间，微秒字段在有效范围内 |
+| Mach | 直接调用 mach_timebase_info，读回时基 125/3，与上游定义一致 |
+| 错误传递 | 传入低于客体可用范围的地址，BSD 返回 Darwin EFAULT |
+
+本阶段只测试自编小样本。虚拟地址预留不需要等量物理内存或磁盘。完整 dyld 共享缓存、客体指令执行、系统调用陷入、跨进程 IPC 和 launchd 仍未验证。分段可用也不允许调用上游会覆盖整段地址的 `vm::reset()`。
+
+调试页通过 `setWindowKeepScreenOn(true)` 申请窗口常亮。系统电源服务确认该窗口持有 SCREEN 锁，系统息屏时长仍为 600 秒。

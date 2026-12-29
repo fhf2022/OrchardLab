@@ -9,6 +9,23 @@ add_library(orchard SHARED host.cpp)
 target_link_libraries(orchard PRIVATE libace_napi.z.so child_process hilog_ndk.z)
 add_subdirectory("${ROOT}/vendor/idroid" kernel)
 target_sources(ikernel PRIVATE probe.cpp)
+# Compile only our small freestanding fixture. No Apple SDK, firmware or device tools.
+get_filename_component(LLVM_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)
+find_program(FIXTURE_CC clang HINTS "${LLVM_BIN}" NO_DEFAULT_PATH REQUIRED)
+find_program(FIXTURE_LD ld64.lld HINTS "${LLVM_BIN}" NO_DEFAULT_PATH REQUIRED)
+set(SAMPLE "${CMAKE_CURRENT_BINARY_DIR}/orchard.macho")
+add_custom_command(OUTPUT "${SAMPLE}"
+  COMMAND "${FIXTURE_CC}" -target arm64-apple-ios16.0 -ffreestanding -Oz -c
+          "${ROOT}/tests/fixture.c" -o fixture.o
+  COMMAND "${FIXTURE_LD}" -arch arm64 -platform_version ios 16.0 16.0
+          -e _orchard_main -o "${SAMPLE}" fixture.o
+  DEPENDS "${ROOT}/tests/fixture.c" BYPRODUCTS fixture.o VERBATIM)
+configure_file(fixture.S.in fixture.S @ONLY)
+add_custom_target(fixture_data DEPENDS "${SAMPLE}")
+add_dependencies(ikernel fixture_data)
+set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/fixture.S" TARGET_DIRECTORY ikernel
+  PROPERTIES OBJECT_DEPENDS "${SAMPLE}")
+target_sources(ikernel PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fixture.S" layout.cpp)
 # Keep the guest dispatcher and assembly symbols local to this shared object.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/kernel/exports.map"
   "{ global: OrchardProbe; OrchardHostCheck; local: *; };\n")

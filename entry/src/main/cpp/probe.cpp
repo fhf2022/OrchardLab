@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "darwin.h"
+#include "layout.h"
 #include "vm.h"
 #include <AbilityKit/native_child_process.h>
 #include <asm/hwcap.h>
@@ -47,34 +48,29 @@ bool darwinUsage()
     return converted[4] == 7168 && converted[17] == 19 && converted[18] == 42;
 }
 
-int reserveRange(uintptr_t base, size_t size)
-{
-    void* start = reinterpret_cast<void*>(base);
-    // No replacement and no access. Reject kernels that treat the address as a hint.
-    void* mapping = mmap(start, size, PROT_NONE,
-        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
-    if (mapping == MAP_FAILED) return errno;
-    if (munmap(mapping, size) != 0) return errno;
-    return mapping == start ? 0 : EADDRNOTAVAIL;
-}
-
 void addressSpace(const Report& r)
 {
     using namespace idroid::vm;
-    const int error = reserveRange(kGuestLo, kGuestHiDefault - kGuestLo);
+    const int error = orchard::testReservation({kGuestLo, kGuestHiDefault - kGuestLo, "address", "4–96 GiB"});
     r.check("address", !error, error, "4–96 GiB");
-    if (error == 0) return;
-    // These non-overlapping reservations are tested and released one by one.
-    // This only measures availability. Never map over an existing host region.
-    const auto range = [&](const char* key, uintptr_t base, size_t length, const char* name) {
-        const int result = reserveRange(base, length);
-        r.check(key, result == 0, result, name);
-    };
-    range("image", kGuestLo, 16ull << 20, "16 MiB");
-    range("stack", 0x170000000ull - (8ull << 20) - kPage, (8ull << 20) + kPage, "8 MiB + guard");
-    range("cache", kSharedRegionBase, 4ull << 30, "4 GiB sample");
-    range("comm", kCommpageRo, kCommpage + kPage - kCommpageRo, "48 KiB");
-    range("heap", kHeapRangeLo, kHeapRangeHi - kHeapRangeLo, "10 GiB");
+    const auto layout = orchard::inspectLayout();
+    r.check("macho", layout.segments > 0, layout.segments ? 0 : layout.error,
+        std::to_string(layout.segments) + " segments · arm64");
+    if (layout.segments) {
+        r.check("invalid", layout.rejectedInvalid, 0, "2 / 2");
+        r.check("mapped", layout.loaded, layout.error, "5 regions · readback + BSS");
+        if (layout.rejectedOverlap || !layout.error) r.check("overlap", layout.rejectedOverlap, 0, "EEXIST");
+        if (layout.loaded) {
+            r.check("bsd", layout.bsdTime, layout.error, "gettimeofday");
+            r.check("mach", layout.machTime, layout.error, "mach_timebase_info · 125/3");
+            r.check("bounds", layout.bounds, layout.error, "Darwin EFAULT");
+        }
+    }
+    // Repeat after releasing the simultaneous reservations to detect leaked mappings.
+    for (const auto& region : orchard::regions()) {
+        const int result = orchard::testReservation(region);
+        r.check(region.key, !result, result, region.label);
+    }
 }
 
 void sharedPage(const Report& r, size_t page)

@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "layout.h"
+#include "commpage.h"
+#include "darwin.h"
+#include "gen/trap_names.inc"
+#include "macho.h"
+#include "trap.h"
+#include "vm.h"
+#include <sys/mman.h>
+#include <sys/time.h>
+#include <array>
+#include <cerrno>
+#include <cstring>
+#include <span>
+
+extern "C" const uint8_t orchard_sample[], orchard_end[];
+
+namespace orchard {
+namespace {
+using namespace idroid::vm;
+using Bytes = std::span<const uint8_t>;
+
+// Match the stack constants in loader.cpp. The shared-cache interval is a sample.
+constexpr size_t stack = (8ull << 20) + kPage;
+constexpr uintptr_t stackTop = 0x170000000ull;
+constexpr Region plan[] = {
+    {kGuestLo, 16ull << 20, "image", "16 MiB"},
+    {stackTop - stack, stack, "stack", "8 MiB + guard"},
+    {kSharedRegionBase, 4ull << 30, "cache", "4 GiB sample"},
+    {kCommpageRo, kCommpage + kPage - kCommpageRo, "comm", "48 KiB"},
+    {kHeapRangeLo, kHeapRangeHi - kHeapRangeLo, "heap", "10 GiB"}
+};
+
+// No MAP_FIXED, no executable mappings. A collision always belongs to the host.
+struct Reservation {
+    void* base = MAP_FAILED;
+    size_t size = 0;
+    Reservation() = default;
+    Reservation(const Reservation&) = delete;
+    Reservation& operator=(const Reservation&) = delete;
+    ~Reservation() { if (base != MAP_FAILED) munmap(base, size); }
+
+    int acquire(const Region& r) {
+        size = r.size;
+        void* requested = reinterpret_cast<void*>(r.base);
+        base = mmap(requested, size, PROT_NONE,
+                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+        if (base == MAP_FAILED) return errno;
+        return base == requested ? 0 : EADDRNOTAVAIL;
+    }
+};
+
+struct Segment {
+    uint64_t addr, length, offset, bytes;
+};
+struct Image {
+    std::array<Segment, 8> segments{};
+    unsigned count = 0;
+    uint64_t entry = 0;
+};
+
+// Exercise the unmodified iDroid handlers on one private page of the test stack.
+// These calls neither register a signal handler nor transfer control to Mach-O code.
+void timeServices(LayoutResult& result)
+{
+    using namespace idroid;
+    constexpr uint64_t page = stackTop - kPage;
+    if (mprotect(reinterpret_cast<void*>(page), kPage, PROT_READ | PROT_WRITE) != 0) {
+        result.error = errno;
+        return;
+    }
+    ucontext_t registers{};
+    trap::Ctx context{&registers, nullptr};
+    uint64_t args[8]{page};
+    timeval before{}, after{};
+    int64_t value[2]{};
+    gettimeofday(&before, nullptr);
+    const auto clock = trap::bsd(context, gen::B_gettimeofday, args);
+    gettimeofday(&after, nullptr);
+    result.bsdTime = clock.err == 0 && trap::copy_in(value, page, sizeof value) &&
+        value[0] >= before.tv_sec && value[0] <= after.tv_sec && value[1] >= 0 && value[1] < 1000000;
+    args[0] = page + 32;
+    uint32_t ratio[2]{};
+    result.machTime = trap::mach(context, gen::M_mach_timebase_info_trap, args) == 0 &&
+        trap::copy_in(ratio, page + 32, sizeof ratio) &&
+        ratio[0] == commpage::kTimebaseNumer && ratio[1] == commpage::kTimebaseDenom;
+    args[0] = kGuestLo - 1;
+    result.bounds = trap::bsd(context, gen::B_gettimeofday, args).err == darwin::EFAULT_;
+}
+
+template<typename T>
+T field(const uint8_t* p)
+{
+    T value;
+    memcpy(&value, p, sizeof value);
+    return value;
+}
+
+// Accept only the linked, unencrypted test executable embedded in this HAP.
+// Parse commands with the exact routines used by the upstream loader.
+bool decode(Bytes data, Image& image)
+{
+    namespace m = idroid::macho;
+    if (data.size() < m::kHeaderSize) return false;
+    const auto h = m::parse_header(data.data());
+    if (h.magic != m::kMagic64 || h.cputype != m::kCpuTypeArm64 || h.filetype != 2 ||
+        !m::commands_in_file(h.sizeofcmds, data.size())) return false;
+    auto* commands = data.data() + m::kHeaderSize;
+    uint32_t cursor = 0;
+    uint64_t end = kGuestLo;
+    bool ios = false;
+    for (uint32_t i = 0; i < h.ncmds; ++i) {
+        uint32_t kind = 0;
+        const auto length = m::command_at(commands, h.sizeofcmds, cursor, &kind);
+        if (length == 0) return false;
+        auto* cmd = commands + cursor;
+        cursor += length;
+        if (kind == 0x19) { // LC_SEGMENT_64
+            if (length < 72) return false;
+            const Segment seg{field<uint64_t>(cmd+24), field<uint64_t>(cmd+32),
+                              field<uint64_t>(cmd+40), field<uint64_t>(cmd+48)};
+            if (seg.addr == 0 && seg.length == kGuestLo && seg.bytes == 0) continue;
+            if (image.count == image.segments.size() || !seg.length || seg.addr < end ||
+                seg.addr % kPage || !range_in_guest(seg.addr, seg.length) ||
+                seg.addr + seg.length > kGuestLo + plan[0].size ||
+                seg.bytes > seg.length || seg.offset > data.size() || seg.bytes > data.size() - seg.offset)
+                return false;
+            end = seg.addr + seg.length;
+            image.segments[image.count++] = seg;
+        } else if (kind == 0x32) { // LC_BUILD_VERSION
+            ios = length >= 24 && field<uint32_t>(cmd+8) == 2;
+        } else if (kind == 0x80000028) { // LC_MAIN
+            if (length < 24) return false;
+            image.entry = field<uint64_t>(cmd+8);
+        } else if (kind == m::kEncryptionInfo || kind == m::kEncryptionInfo64) {
+            if (length < m::kEncryptionInfoSize || field<uint32_t>(cmd+16) != 0) return false;
+        }
+    }
+    const auto& text = image.segments.front();
+    return ios && cursor == h.sizeofcmds && image.count > 0 && text.addr == kGuestLo &&
+           text.offset == 0 && image.entry >= m::kHeaderSize + h.sizeofcmds &&
+           image.entry % 4 == 0 && image.entry < text.bytes && text.bytes - image.entry >= 4;
+}
+}
+
+std::span<const Region> regions() { return plan; }
+
+int testReservation(const Region& region)
+{
+    Reservation memory;
+    return memory.acquire(region);
+}
+
+LayoutResult inspectLayout()
+{
+    LayoutResult result;
+    const Bytes data(orchard_sample, reinterpret_cast<uintptr_t>(orchard_end) -
+                                     reinterpret_cast<uintptr_t>(orchard_sample));
+    Image image, invalid;
+    if (!decode(data, image)) { result.error = ENOEXEC; return result; }
+    result.segments = image.count;
+    result.rejectedInvalid = !decode(data.first(31), invalid) && !decode(data.first(data.size() - 1), invalid);
+
+    Reservation memory[std::size(plan)];
+    for (size_t i = 0; i < std::size(plan); ++i) {
+        result.error = memory[i].acquire(plan[i]);
+        if (result.error) return result;
+    }
+    result.rejectedOverlap = testReservation(plan[0]) == EEXIST;
+    if (!result.rejectedOverlap) return result;
+    bool checkedZeroFill = false;
+    for (unsigned i = 0; i < image.count; ++i) {
+        const auto& seg = image.segments[i];
+        auto* target = reinterpret_cast<uint8_t*>(seg.addr);
+        if (mprotect(target, seg.length, PROT_READ | PROT_WRITE) != 0) { result.error = errno; return result; }
+        memcpy(target, data.data() + seg.offset, seg.bytes);
+        if (mprotect(target, seg.length, PROT_READ) != 0) { result.error = errno; return result; }
+        if (memcmp(target, data.data() + seg.offset, seg.bytes) != 0) return result;
+        if (seg.bytes < seg.length) {
+            for (size_t j = seg.bytes; j < seg.length; ++j) if (target[j] != 0) return result;
+            checkedZeroFill = true;
+        }
+    }
+    result.loaded = checkedZeroFill;
+    if (result.loaded) timeServices(result);
+    return result;
+}
+} // namespace orchard

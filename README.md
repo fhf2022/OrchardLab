@@ -14,6 +14,12 @@ Windows 上安装 DevEco Studio 和 Git 后，在项目根目录用 PowerShell 7
 
 1. 运行 `./scripts/prepare.ps1` 生成本地工程配置。使用已有的 DevEco Studio 或 DevEco CLI 为本工程配置手机调试签名。
 2. 运行 `./scripts/build.ps1`，自动检查包类型、ARM64 库、子进程导出入口和依赖。没有签名配置时可生成未签名包进行离线检查。
-3. 运行 `./scripts/test-phone.ps1 -Target '<手机 HDC 标识>'`。脚本校验设备必须为 phone，覆盖安装本项目的调试包、重启本应用并检查本轮日志。可将标识保存到本地 `out/phone.local` 以省略参数。最新报告写入 `out/logs/phone.txt`。
+3. 运行 `./scripts/test-phone.ps1 -Target '<手机 HDC 标识>'`。脚本校验设备必须为 phone，覆盖安装本项目的调试包、重启本应用并检查本轮日志。可将标识保存到本地 `out/phone.local` 以省略参数。最新报告写入 `out/logs/phone.txt`。调试窗口在前台时保持亮屏，离开窗口后由系统管理息屏。
+
+## P2 · 分段装载和时间服务
+
+使用 DevEco 自带的 Clang 和 ld64.lld 将 [自编样本](tests/fixture.c) 编译成小型 iOS ARM64 Mach-O。它作为只读数据随 HAP 打包。检查包括同时预留五个地址区间、装载段数据、冲突保护、零填充和直接调用 iDroid 的 BSD、Mach 时间服务。测试不会执行 Mach-O 文件或安装系统调用过滤器。
+
+`./scripts/test-phone.ps1 -LayoutOnly -Runs 5` 连续冷启动五次，每次都要求分段实验的全部检查通过。这个模式仅允许已知的子进程错误 16010004 和整段地址冲突 EEXIST，仍把两项失败写入报告。省略 `-LayoutOnly` 会严格检查原生子进程、整段预留、跨进程共享页和报告回传。通过任一组检查都不等于 iOS 启动成功。使用保留的调试包时加 `-HapPath ./out/OrchardLab-debug.hap`。
 
 研究代码采用 GPL-3.0-or-later。项目不附带 Apple 软件。
