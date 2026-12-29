@@ -133,6 +133,8 @@ void addressSpace(const Report& r)
             r.check("badarg", workers.rejectedInput, workers.error, "19x → -1");
             r.check("imports", workers.imports == 8 && workers.values[0] == 42 && workers.values[1] == 579,
                     workers.error, "2 × 4 · BSD + Mach");
+            r.check("gueststack", workers.stackCalls == 8 && workers.reaped, workers.error,
+                    "8 / 8 · SP · 16 B");
             r.check("processes", workers.processes && workers.identities == 4, workers.error,
                     "PID 101 / 102 · PPID 100");
             r.check("unbound", workers.unbound, workers.error, "3 → 1 · proc::guest_pids");

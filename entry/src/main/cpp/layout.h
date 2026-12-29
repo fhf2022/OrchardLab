@@ -59,6 +59,7 @@ struct WorkerResult {
     bool processes = false;
     bool unbound = false;
     unsigned identities = 0;
+    unsigned stackCalls = 0;
     bool rightsReleased = false;
     unsigned messages = 0;
     unsigned retries = 0;
@@ -84,7 +85,7 @@ inline constexpr unsigned importCount = 5;
 inline constexpr unsigned brokerCalls = importCount - 1;
 inline constexpr unsigned streamRounds = 16;
 struct GuestLaunch {
-    uintptr_t stacks[3]{};
+    const char* inputs[3][2]{};
     size_t codeBytes = 0;
     GuestImport imports[importCount]{};
     bool interactive = false;

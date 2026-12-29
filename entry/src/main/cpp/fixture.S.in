@@ -25,16 +25,25 @@ orchard_guest_end:
 .size orchard_guest_main, . - orchard_guest_main
 #include "@GUEST_API@"
 
-// x0..x3 follow main's Darwin argument convention. Our iOS code was built
-// with x28 reserved. Preserve the caller's x28 and SP across the whole call.
+// x0 points to the validated KernelArgs on the private guest stack.
+// x28 points to the host-side API and both stack saves. No TLS change.
 .balign 16
 .global orchard_enter_main
 .hidden orchard_enter_main
 .type orchard_enter_main, %function
 orchard_enter_main:
     stp x28, x30, [sp, #-16]!
-    mov x28, x4
+    mov x28, x1
+    mov x9, sp
+    str x9, [x28, #40]
+    mov sp, x0
+    ldr x0, [sp, #8]     // argc
+    add x1, sp, #16      // argv (three arguments and NULL)
+    add x2, sp, #48      // envp (one entry and NULL)
+    add x3, sp, #64      // apple
     bl orchard_guest_main
+    ldr x9, [x28, #40]
+    mov sp, x9
     ldp x28, x30, [sp], #16
     ret
 .size orchard_enter_main, . - orchard_enter_main

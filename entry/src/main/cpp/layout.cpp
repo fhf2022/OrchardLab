@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "layout.h"
+#include "direct.h"
 #include "commpage.h"
 #include "darwin.h"
 #include "gen/trap_names.inc"
@@ -394,15 +394,9 @@ static int prepareGuest(GuestLaunch& launch, const char* const (&inputs)[3][2], 
     const auto entry = reinterpret_cast<uintptr_t>(&orchard_guest_main);
     const Bytes code(reinterpret_cast<const uint8_t*>(kGuestLo + image.entry), image.codeBytes);
     if (!matchesNative(code, reinterpret_cast<const uint8_t*>(entry), orchard_guest_end, entry)) return ENOEXEC;
-    for (size_t i = 0; i < (launch.interactive ? 2 : 3); ++i) {
-        const char* args[] = {"/orchard/sum", inputs[i][0], inputs[i][1]};
-        const char* env[] = {"LANG=C"};
-        const auto top = stackTop - i * 1024;
-        const auto sp = idroid::loader::layout_stack_args(top - 1024, top, kGuestLo,
-            "executable_path=/orchard/sum", 3, args, 1, env, 0, nullptr);
-        if (!sp || sp % 16 || sp < top - 1024 || sp > top - 10 * sizeof(uintptr_t)) return EFAULT;
-        launch.stacks[i] = sp;
-    }
+    if (mprotect(reinterpret_cast<void*>(direct::stackLow), direct::stackHigh - direct::stackLow,
+                 PROT_READ | PROT_WRITE)) return errno;
+    memcpy(launch.inputs, inputs, sizeof launch.inputs);
     launch.codeBytes = image.codeBytes;
     return 0;
 }
@@ -425,7 +419,7 @@ int runSum(const char* left, const char* right, GuestFrame* frame)
     if (prepareGuest(launch, args, unused)) return -2;
     const auto r = runWorkers(false, launch, frame);
     if (r.error || !r.isolated || !r.reaped || !r.rightsReleased || !r.released || !r.recycled ||
-        !r.processes || !r.unbound || r.imports != 2 * brokerCalls || r.identities != 4 || r.frames != 2 ||
+        !r.processes || !r.unbound || r.imports != 2 * brokerCalls || r.identities != 4 || r.stackCalls != r.imports || r.frames != 2 ||
         r.messages != r.imports || r.replies != r.imports || r.values[0] != r.values[1] ||
         r.values[0] < 0 || r.values[0] > 19998) return -2;
     return r.values[0];
@@ -498,6 +492,7 @@ CompactResult inspectCompact()
                 result.disconnect = recovery.reaped && recovery.isolated && recovery.replies == 11 &&
                     recovery.messages == 11 && recovery.retries == 11 && recovery.recycled &&
                     recovery.imports == 6 && recovery.identities == 2 && recovery.frames == 1 &&
+                    recovery.stackCalls == recovery.imports &&
                     recovery.processes && recovery.unbound &&
                     recovery.values[0] == -1 && recovery.values[1] == 579 &&
                     recovery.released && recovery.rightsReleased;
@@ -509,7 +504,8 @@ CompactResult inspectCompact()
                         stream.rightsReleased && stream.surfacesReleased && stream.seeds && stream.handoff &&
                         stream.started == 2 && stream.processes && stream.unbound &&
                         stream.imports == 2 * brokerCalls * streamRounds && stream.identities == 4 * streamRounds &&
-                        stream.replies == stream.imports && stream.messages == stream.replies &&
+                        stream.stackCalls == stream.imports && stream.replies == stream.imports &&
+                        stream.messages == stream.replies &&
                         stream.retries == stream.replies && stream.frames == 2 * streamRounds;
                 }
             }

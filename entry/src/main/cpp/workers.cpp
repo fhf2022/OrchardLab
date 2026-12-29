@@ -7,6 +7,7 @@
 #include "commpage.h"
 #include "shm.h"
 #include "ipc.h"
+#include "loader.h"
 #include <atomic>
 #include <cerrno>
 #include <cstring>
@@ -56,6 +57,7 @@ struct Packet {
     uint64_t tag;
     pid_t sender;
     unsigned sequence;
+    uint32_t stackDepth;
 };
 // Each endpoint owns the packet until it publishes its next turn. The Unix
 // socket carries only a 32-bit notification, never registers or guest bytes.
@@ -123,8 +125,35 @@ Event receive(int fd, Slot& slot, uint32_t expected, Packet& message)
     return Event::Ready;
 }
 
-// These variables are set only in the forked copies. Never enter ArkTS, the
-// allocator, logging or the iDroid kernel from a child of the threaded runtime.
+// Only the forked copies use these variables. The child uses the loader's
+// pure argument formatter. All kernel dispatch and runtime calls stay in the parent.
+struct GuestApi {
+    uintptr_t slots[importCount];
+    uintptr_t hostSp;
+    uintptr_t guestSp;
+    uintptr_t entrySp;
+};
+static_assert(offsetof(GuestApi, hostSp) == 40 && offsetof(GuestApi, guestSp) == 48);
+GuestApi* currentApi = nullptr;
+
+uintptr_t localSp()
+{
+    uintptr_t sp;
+    asm volatile("mov %0, sp" : "=r"(sp));
+    return sp;
+}
+bool onHost()
+{
+    if (!currentApi) return false;
+    const auto host = localSp(), saved = currentApi->hostSp, guest = currentApi->guestSp;
+    return !((host | saved | guest) & 15) && host < saved && saved - host < 65536 &&
+        (saved < stackLow || host >= stackTop) && guest >= stackLow && guest < currentApi->entrySp;
+}
+template<class T> bool guestLocal(T* ptr)
+{
+    const auto addr = reinterpret_cast<uintptr_t>(ptr);
+    return onHost() && addr >= currentApi->guestSp && addr <= currentApi->entrySp - sizeof(T);
+}
 int channel = -1;
 Slot* currentSlot = nullptr;
 unsigned sequence = 0;
@@ -133,6 +162,10 @@ int guestValue = -1, guestInvalid = 0;
 void request(Call* call)
 {
     Packet p{};
+    if (currentApi) {
+        if (!onHost()) _exit(18);
+        p.stackDepth = static_cast<uint32_t>(currentApi->entrySp - currentApi->guestSp);
+    }
     p.call = *call;
     p.value = guestValue;
     p.invalid = guestInvalid;
@@ -153,7 +186,7 @@ void request(Call* call)
 // pointer stays local to the client, even when both clients use the same VA.
 int readClock(GuestTime* time, void* zone)
 {
-    if (!time || zone) return -1;
+    if (!guestLocal(time) || zone) return -1;
     Call call{output, 0, bsdClock, 0};
     request(&call);
     if (call.x0 || (call.flags & (1ull << 29))) return -1;
@@ -162,7 +195,7 @@ int readClock(GuestTime* time, void* zone)
 }
 int readScale(GuestTimebase* scale)
 {
-    if (!scale) return -1;
+    if (!guestLocal(scale)) return -1;
     Call call{output + offsetof(Reply, ratio), 0, machScale, 0};
     request(&call);
     if (call.x0) return -1;
@@ -178,18 +211,22 @@ int readIdentity(uint64_t service)
 }
 int readPid() { return readIdentity(bsdPid); }
 int readParent() { return readIdentity(bsdParent); }
-GuestFrame* clientFrame() { return currentSlot->frame; }
-struct GuestApi { uintptr_t slots[importCount]; };
-static_assert(sizeof(GuestTime) == 16 && sizeof(GuestTimebase) == 8 && sizeof(GuestApi) == sizeof(uintptr_t) * importCount);
-extern "C" int orchard_enter_main(int, const char* const*, const char* const*, const char* const*, const GuestApi*);
+GuestFrame* clientFrame() { return onHost() ? currentSlot->frame : nullptr; }
+static_assert(sizeof(GuestTime) == 16 && sizeof(GuestTimebase) == 8);
+extern "C" int orchard_enter_main(uintptr_t, GuestApi*);
 
 int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input = nullptr)
 {
-    const auto sp = launch.stacks[index];
+    const char* args[] = {"/orchard/sum", input ? input->left : launch.inputs[index][0],
+                          input ? input->right : launch.inputs[index][1]};
+    const char* env[] = {"LANG=C"};
+    const auto sp = idroid::loader::layout_stack_args(stackHigh - 1024, stackHigh, idroid::vm::kGuestLo,
+        "executable_path=/orchard/sum", 3, args, 1, env, 0, nullptr);
+    if (sp % 16 || sp < stackHigh - 1024 || sp > stackHigh - 10 * sizeof(uintptr_t)) return -2;
     const auto* p = reinterpret_cast<const uintptr_t*>(sp);
     if (p[0] != idroid::vm::kGuestLo || p[1] != 3 || p[5] || p[7] || p[9]) return -2;
-    const auto* argv = reinterpret_cast<const char* const*>(p + 2);
     GuestApi imports{};
+    imports.entrySp = sp;
     for (unsigned i = 0; i < importCount; ++i) {
         switch (launch.imports[i]) {
             case GuestImport::Clock: imports.slots[i] = reinterpret_cast<uintptr_t>(&readClock); break;
@@ -199,8 +236,11 @@ int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input =
             case GuestImport::Frame: imports.slots[i] = reinterpret_cast<uintptr_t>(&clientFrame); break;
         }
     }
-    const char* next[] = {argv[0], input ? input->left : nullptr, input ? input->right : nullptr, nullptr};
-    return orchard_enter_main(static_cast<int>(p[1]), input ? next : argv, argv + 4, argv + 6, &imports);
+    const auto before = localSp();
+    currentApi = &imports;
+    const int result = orchard_enter_main(sp, &imports);
+    currentApi = nullptr;
+    return localSp() == before ? result : -2;
 }
 
 [[noreturn]] void runClient(int fd, unsigned index, Slot* slot, const GuestLaunch& launch)
@@ -377,6 +417,16 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
             if (p.data.guard[0] != 0x41 + i || p.invalid != -1 ||
                 p.value != (launch.interactive ? -1 : result.values[i])) { result.error = EPROTO; break; }
             if (i == 1 && n == 1) result.rejectedInput = true;
+            if (phase <= brokerCalls) {
+                if (!p.stackDepth || p.stackDepth % 16 || p.stackDepth > stackHigh - stackLow) {
+                    result.error = EFAULT;
+                    break;
+                }
+                ++result.stackCalls;
+            } else if (p.stackDepth) {
+                result.error = EPROTO;
+                break;
+            }
             if (phase <= 2) {
                 if (p.call.x16 != (phase == 1 ? bsdClock : machScale) || p.call.x1 ||
                     p.call.x0 != (phase == 1 ? output : output + offsetof(Reply, ratio))) {

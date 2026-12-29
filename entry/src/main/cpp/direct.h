@@ -13,6 +13,10 @@ struct Reply {
     uint8_t guard[24];
 };
 static_assert(sizeof(Call) == 32 && sizeof(Reply) == 64);
+// The upper page holds only broker scratch, separated from the guest stack
+// by an inaccessible page. The original guard remains at the lower end.
+inline constexpr uintptr_t stackLow = stackTop - (8ull << 20);
+inline constexpr uintptr_t stackHigh = stackTop - 2 * idroid::vm::kPage;
 inline constexpr uintptr_t output = stackTop - idroid::vm::kPage + 256;
 extern "C" unsigned orchard_services(void*, void (*)(Call*));
 void serve(Call* call);
