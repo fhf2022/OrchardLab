@@ -140,10 +140,20 @@ int enterMain(const GuestLaunch& launch, unsigned index)
     *tag = parentTag + index + 1;
     auto* data = reinterpret_cast<void*>(output);
     memset(data, 0x41 + index, sizeof(Reply));
-    guestInvalid = enterMain(launch, 2);
+    guestInvalid = launch.interactive ? -1 : enterMain(launch, 2);
     if (guestInvalid != -1 || sequence) _exit(14);
     guestValue = enterMain(launch, index);
     if (guestValue < 0 || sequence != 2) _exit(15);
+    if (launch.interactive) {
+        Packet result{};
+        result.sender = getpid();
+        result.sequence = sequence + 1;
+        result.value = guestValue;
+        result.tag = *tag;
+        if (!publish(channel, *currentSlot, 2 * sequence + 1, result)) _exit(16);
+        close(fd);
+        _exit(0);
+    }
     const auto status = orchard_services(data, request);
     if (status) _exit(20 + status);
     Reply reply{};
@@ -209,7 +219,7 @@ bool finish(const Worker& worker, int expectedExit)
 }
 }
 
-WorkerResult testWorkers(bool earlyExit, const GuestLaunch& launch)
+WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch)
 {
     WorkerResult result;
     result.error = idroid::shm::try_init();
@@ -232,7 +242,8 @@ WorkerResult testWorkers(bool earlyExit, const GuestLaunch& launch)
     }
     // Both clients are alive before the parent answers the first request.
     bool sawDisconnect = false;
-    for (unsigned n = 1; n <= services && !result.error; ++n) {
+    const unsigned calls = launch.interactive ? 2 : services;
+    for (unsigned n = 1; n <= calls && !result.error; ++n) {
         for (unsigned i = 0; i < 2; ++i) {
             if (i == 0 && sawDisconnect) continue;
             Packet p{};
@@ -266,6 +277,18 @@ WorkerResult testWorkers(bool earlyExit, const GuestLaunch& launch)
             ++result.messages;
             if (!publish(worker.channel, *worker.slot, 2 * n, p)) { result.error = EPIPE; break; }
             ++result.replies;
+        }
+    }
+    if (launch.interactive && !result.error) {
+        for (unsigned i = 0; i < 2; ++i) {
+            Packet p{};
+            const auto& w = workers[i];
+            if (receive(w.channel, *w.slot, 2 * calls + 1, p) != Event::Ready || p.sender != w.pid ||
+                p.sequence != calls + 1 || p.tag != parentTag + i + 1) {
+                result.error = EPROTO;
+                break;
+            }
+            result.values[i] = p.value;
         }
     }
     bool ok = result.started == 2;

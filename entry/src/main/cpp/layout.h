@@ -74,10 +74,12 @@ struct GuestLaunch {
     uintptr_t stacks[3]{};
     size_t codeBytes = 0;
     TimeImport imports[2]{};
+    bool interactive = false;
 };
 bool bindTimeImports(std::span<const uint8_t> file, uint64_t codeEnd, TimeImport (&imports)[2]);
 bool testImportErrors(std::span<const uint8_t> file, uint64_t codeEnd);
-WorkerResult testWorkers(bool earlyExit, const GuestLaunch& launch);
+WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch);
+int runSum(const char* left, const char* right);
 
 struct CompactResult {
     bool reserved = false;

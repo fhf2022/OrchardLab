@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 param(
     [string]$Target,
-    [switch]$LayoutOnly,
+    [switch]$RequireOriginal,
+    [ValidateRange(0,20)][int]$WarmRuns = 0,
     [ValidateRange(1,20)][int]$Runs = 1,
     [string]$HapPath = "$PSScriptRoot\..\entry\build\default\outputs\default\entry-default-signed.hap"
 )
@@ -15,9 +16,10 @@ if ((Test-Path $unsigned) -and (Get-Item $unsigned).LastWriteTimeUtc -gt (Get-It
     throw 'A newer unsigned HAP exists. Rebuild the signed HAP first.'
 }
 
-function Get-OrchardLines {
+function Get-OrchardLines([string]$ProcessId) {
     $logs = Invoke-Phone @('shell','hilog -x -T OrchardLab')
     foreach ($line in $logs) {
+        if ($ProcessId -and $line -notmatch "\s+$ProcessId\s+\d+\s+I\s+") { continue }
         # HiTrace sometimes prefixes a log entry with [chain span parent].
         if ($line -match 'cn\.fhf\.orchardlab/OrchardLab:\s*(?:\[[0-9a-f ]+\]\s*)?((?:ok|fail|info)\|[a-z]+\|[^\r\n]+)') {
             $Matches[1].Trim()
@@ -28,15 +30,45 @@ function Get-OrchardLines {
 $install = Invoke-Phone @('install','-r',$hap)
 $install | Out-Host
 if (!($install -match 'successfully|install success')) { throw 'HAP install not confirmed' }
-function Invoke-OrchardCheck {
+
+function Get-OrchardWindow {
+  $window=Invoke-Phone @('shell',"hidumper -s WindowManagerService -a '-a'")
+  $orchard=($window | Select-String '^\s*orchardlab\d*\s+\d+\s+(\d+)\s+(\d+)\s+'| Select-Object -First 1)
+  if(!$orchard){throw 'App window absent'}
+  $wid=$orchard.Matches[0].Groups[2].Value
+  if(!($window -match "^Focus window:\s+$wid\s*$")){throw 'Phone in use'}
+  return @{Win=$wid;Process=$orchard.Matches[0].Groups[1].Value}
+}
+function Get-OrchardButton($wid) {
+  $inspector=Invoke-Phone @('shell',"hidumper -s WindowManagerService -a '-w $wid -inspector'")
+  $line=($inspector|Select-String '^\s*text: 重新检测\s*$'|Select-Object -Last 1).LineNumber
+  if (!$line){ throw 'Check button unavailable' }
+  $info=$inspector[($line-4)..($line+11)]
+  if(!($info -match 'Button childSize') -or !($info -match 'clickable: 1') -or !($info -match 'visible: 1')) {throw 'Button not visible'}
+  $rect=@{}
+  foreach($l in $info) { if($l -match '^\s*(top|left|width|height):\s*([0-9.]+)'){$rect[$Matches[1]]=[double]$Matches[2]} }
+  if($rect.Count -ne 4 -or !$rect.width -or !$rect.height){throw 'No bounds'}
+  return "$([int]($rect.left+$rect.width/2)) $([int]($rect.top+$rect.height/2))"
+}
+
+function Invoke-OrchardCheck($WarmWindow) {
     $previous = @(Get-OrchardLines | Where-Object { $_ -match '^info\|start\|' })
-    Invoke-Phone @('shell',"aa force-stop $bundle") | Out-Null
-    $launch = Invoke-Phone @('shell',"aa start -a EntryAbility -b $bundle")
-    if (!($launch -match 'success')) { throw 'EntryAbility start failed' }
+    if ($WarmWindow) {
+        $xy = Get-OrchardButton $WarmWindow.Win
+        $focused = Get-OrchardWindow
+        if ($focused.Win -ne $WarmWindow.Win -or $focused.Process -ne $WarmWindow.Process) {
+            throw 'Foreground window changed before retest'
+        }
+        Invoke-Phone @('shell',"uitest uiInput click $xy") | Out-Null
+    } else {
+        Invoke-Phone @('shell',"aa force-stop $bundle") | Out-Null
+        $launch = Invoke-Phone @('shell',"aa start -a EntryAbility -b $bundle")
+        if (!($launch -match 'success')) { throw 'EntryAbility start failed' }
+    }
     $deadline = [datetime]::UtcNow.AddSeconds(32)
     do {
         Start-Sleep -Milliseconds 700
-        $lines = @(Get-OrchardLines)
+        $lines = @(Get-OrchardLines $WarmWindow.Process)
         $first = -1
         for ($i = 0; $i -lt $lines.Count; ++$i) {
             if ($lines[$i] -match '^info\|start\|') {
@@ -54,24 +86,47 @@ $checks = @('page','abi','atomics','self','macho','invalid','mapped','overlap',
     'exclude','allocate','release','compact','replay','large','reclaim','samecode','native',
     'kernelargs','stacklimits','client','gateway','reply','guard','fork','workers','ipc','private','reaped',
     'disconnect','arena','recycle','unmap','ports','messages','rights','retry','guest','launch','badarg','imports',
-    'binding','bindguard')
-if ($LayoutOnly) {
-    Write-Output 'Scope: fixture and handler checks only. Guest boot not tested.'
-} else {
+    'binding','bindguard','interactive')
+$controls = @('fail|child|NCP=16010004','fail|address|errno=17')
+if ($RequireOriginal) {
     $checks += @('child','address','transport')
+    $controls = @()
+}
+function Assert-OrchardReport([string[]]$Report) {
+    foreach ($failure in ($Report -match '^fail\|')) {
+        if ($failure -notin $controls) { throw "Probe failed: $failure" }
+    }
+    foreach ($key in $checks) {
+        if (@($Report -match "^ok\|$key\|").Count -ne 1) { throw "Missing or duplicate check: $key" }
+    }
+    foreach ($key in @('child', 'address')) {
+        if (@($Report -match "^(ok|fail)\|$key\|").Count -ne 1) { throw "Missing or duplicate control: $key" }
+    }
+    if ($Report -contains 'fail|child|NCP=16010004') {
+        if ($Report -notcontains 'ok|library|libikernel.so') { throw 'Local kernel did not run' }
+    } elseif ($Report -notcontains 'ok|transport|complete') {
+        throw 'No child response'
+    }
+}
+function Save-OrchardRun($Report, $Name) {
+    $Report | Set-Content -Encoding utf8 -LiteralPath "$ProjectRoot\out\logs\phone.txt"
+    Assert-OrchardReport $Report
+    $limits = @($Report -match '^fail\|') -join ', '
+    Write-Output "$Name · $($Report[0]) · $($checks.Count) required checks passed · $limits"
 }
 for ($run = 1; $run -le $Runs; ++$run) {
     $report = @(Invoke-OrchardCheck)
-    $report | Set-Content -Encoding utf8 -LiteralPath "$ProjectRoot\out\logs\phone.txt"
     if ($run -eq 1) { $report }
-    foreach ($failure in ($report -match '^fail\|')) {
-        if (!$LayoutOnly -or $failure -notin @('fail|child|NCP=16010004','fail|address|errno=17')) {
-            throw "Run $run failed: $failure"
+    Save-OrchardRun $report "Cold $run/$Runs"
+}
+if ($WarmRuns) {
+    $window = Get-OrchardWindow
+    $baseline = $report[1..($report.Count-1)] -join "`n"
+    for ($run = 1; $run -le $WarmRuns; ++$run) {
+        $report = @(Invoke-OrchardCheck $window)
+        if (($report[1..($report.Count-1)] -join "`n") -cne $baseline) {
+            throw "Retest $run changed the report within one process"
         }
+        Save-OrchardRun $report "Warm $run/$WarmRuns"
     }
-    if (!($report -match '^ok\|(library|child)\|')) { throw 'Core library did not run.' }
-    foreach ($key in $checks) {
-        if (@($report -match "^ok\|$key\|").Count -ne 1) { throw "Run $run missing or duplicate check: $key" }
-    }
-    Write-Output "Run $run/$Runs · $($report[0]) · $($checks.Count) required checks passed · $($report -match '^fail\|' -join ', ')"
 }

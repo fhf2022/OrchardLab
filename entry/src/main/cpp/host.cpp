@@ -16,6 +16,9 @@ using Clock = std::chrono::steady_clock;
 struct Job {
     napi_async_work work{};
     napi_deferred deferred{};
+    bool interactive = false;
+    char operands[2][5]{};
+    int result = -2;
     std::string output;
     void add(const std::string& line) {
         OH_LOG_Print(LOG_APP, LOG_INFO, 0x3100, "OrchardLab", "%{public}s", line.c_str());
@@ -23,10 +26,16 @@ struct Job {
     }
 };
 
+void* core()
+{
+    static void* library = dlopen("libikernel.so", RTLD_NOW | RTLD_LOCAL);
+    return library;
+}
+
 void inspectLocal(Job& job)
 {
     using Check = void (*)(void*, void (*)(void*, const char*));
-    static void* library = dlopen("libikernel.so", RTLD_NOW | RTLD_LOCAL);
+    auto* library = core();
     auto check = library ? reinterpret_cast<Check>(dlsym(library, "OrchardHostCheck")) : nullptr;
     if (!check) {
         job.add("fail|library|load or symbol");
@@ -38,6 +47,13 @@ void inspectLocal(Job& job)
 void execute(napi_env, void* opaque)
 {
     auto& job = *static_cast<Job*>(opaque);
+    if (job.interactive) {
+        using Sum = int (*)(const char*, const char*);
+        auto* library = core();
+        auto sum = library ? reinterpret_cast<Sum>(dlsym(library, "OrchardSum")) : nullptr;
+        if (sum) job.result = sum(job.operands[0], job.operands[1]);
+        return;
+    }
     job.add("info|start|P5-" + std::to_string(Clock::now().time_since_epoch().count()));
     using CheckSupport = bool (*)();
     auto supported = reinterpret_cast<CheckSupport>(dlsym(RTLD_DEFAULT, "OH_Ability_IsNativeChildProcessSupported"));
@@ -91,17 +107,20 @@ void execute(napi_env, void* opaque)
 void finish(napi_env env, napi_status status, void* opaque)
 {
     std::unique_ptr<Job> job(static_cast<Job*>(opaque));
-    if (status != napi_ok) job->add("fail|worker|cancelled");
-    job->add("info|end|P5");
     napi_value result{};
-    napi_create_string_utf8(env, job->output.c_str(), job->output.size(), &result);
+    if (job->interactive) {
+        napi_create_int32(env, status == napi_ok ? job->result : -2, &result);
+    } else {
+        if (status != napi_ok) job->add("fail|worker|cancelled");
+        job->add("info|end|P5");
+        napi_create_string_utf8(env, job->output.c_str(), job->output.size(), &result);
+    }
     napi_resolve_deferred(env, job->deferred, result);
     napi_delete_async_work(env, job->work);
 }
 
-napi_value run(napi_env env, napi_callback_info)
+napi_value queueJob(napi_env env, std::unique_ptr<Job> job)
 {
-    auto job = std::make_unique<Job>();
     napi_value promise{}, name{};
     if (napi_create_promise(env, &job->deferred, &promise) != napi_ok ||
         napi_create_string_utf8(env, "orchardProbe", NAPI_AUTO_LENGTH, &name) != napi_ok ||
@@ -115,10 +134,42 @@ napi_value run(napi_env env, napi_callback_info)
     return promise;
 }
 
+napi_value run(napi_env env, napi_callback_info)
+{
+    return queueJob(env, std::make_unique<Job>());
+}
+
+napi_value sum(napi_env env, napi_callback_info info)
+{
+    auto job = std::make_unique<Job>();
+    job->interactive = true;
+    napi_value args[2]{};
+    size_t count = 2;
+    bool valid = napi_get_cb_info(env, info, &count, args, nullptr, nullptr) == napi_ok && count == 2;
+    for (size_t i = 0; valid && i < 2; ++i) {
+        size_t length = 0, copied = 0;
+        auto& operand = job->operands[i];
+        valid = napi_get_value_string_utf8(env, args[i], nullptr, 0, &length) == napi_ok &&
+            length > 0 && length < sizeof operand &&
+            napi_get_value_string_utf8(env, args[i], operand, sizeof operand, &copied) == napi_ok &&
+            copied == length;
+        for (size_t j = 0; valid && j < copied; ++j)
+            valid = operand[j] >= '0' && operand[j] <= '9';
+    }
+    if (!valid) {
+        napi_throw_type_error(env, nullptr, "Expected two decimal strings of one to four digits");
+        return nullptr;
+    }
+    return queueJob(env, std::move(job));
+}
+
 napi_value init(napi_env env, napi_value exports)
 {
-    napi_property_descriptor methods[] = {{"run", nullptr, run, nullptr, nullptr, nullptr, napi_default, nullptr}};
-    napi_define_properties(env, exports, 1, methods);
+    napi_property_descriptor methods[] = {
+        {"run", nullptr, run, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"sum", nullptr, sum, nullptr, nullptr, nullptr, napi_default, nullptr}
+    };
+    napi_define_properties(env, exports, sizeof methods / sizeof methods[0], methods);
     return exports;
 }
 napi_module module{1, 0, nullptr, init, "orchard", nullptr, {}};

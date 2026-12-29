@@ -52,5 +52,5 @@ set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/fixture.S" TARGET_DIREC
 target_sources(ikernel PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fixture.S" layout.cpp imports.cpp)
 # Keep the guest dispatcher and assembly symbols local to this shared object.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/kernel/exports.map"
-  "{ global: OrchardProbe; OrchardHostCheck; local: *; };\n")
+  "{ global: OrchardProbe; OrchardHostCheck; OrchardSum; local: *; };\n")
 set_property(TARGET ikernel APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/kernel/exports.map")

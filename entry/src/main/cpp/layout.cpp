@@ -375,7 +375,7 @@ static int loadData(Bytes data, const Image& image, bool& checkedZeroFill)
     return 0;
 }
 
-static int prepareGuest(GuestLaunch& launch, bool& bindChecks)
+static int prepareGuest(GuestLaunch& launch, const char* const (&inputs)[3][2], bool& bindChecks)
 {
     const Bytes data(guest_image, reinterpret_cast<uintptr_t>(guest_image_end) -
                                   reinterpret_cast<uintptr_t>(guest_image));
@@ -383,8 +383,10 @@ static int prepareGuest(GuestLaunch& launch, bool& bindChecks)
     if (!decode(data, image) || image.serviceBytes || image.count != 4) return ENOEXEC;
     const auto codeEnd = image.codeOffset + image.codeBytes;
     if (!bindTimeImports(data, codeEnd, launch.imports)) return ENOEXEC;
-    bindChecks = testImportErrors(data, codeEnd);
-    if (!bindChecks) return EPROTO;
+    if (!launch.interactive) {
+        bindChecks = testImportErrors(data, codeEnd);
+        if (!bindChecks) return EPROTO;
+    }
     bool zeroFill = false;
     if (int error = loadData(data, image, zeroFill)) return error;
     // LC_MAIN identifies the exact function compiled only for iOS. Always
@@ -392,8 +394,7 @@ static int prepareGuest(GuestLaunch& launch, bool& bindChecks)
     const auto entry = reinterpret_cast<uintptr_t>(&orchard_guest_main);
     const Bytes code(reinterpret_cast<const uint8_t*>(kGuestLo + image.entry), image.codeBytes);
     if (!matchesNative(code, reinterpret_cast<const uint8_t*>(entry), orchard_guest_end, entry)) return ENOEXEC;
-    constexpr const char* inputs[][2] = {{"17", "25"}, {"123", "456"}, {"19x", "8"}};
-    for (size_t i = 0; i < std::size(inputs); ++i) {
+    for (size_t i = 0; i < (launch.interactive ? 2 : 3); ++i) {
         const char* args[] = {"/orchard/sum", inputs[i][0], inputs[i][1]};
         const char* env[] = {"LANG=C"};
         const auto top = stackTop - i * 1024;
@@ -404,6 +405,29 @@ static int prepareGuest(GuestLaunch& launch, bool& bindChecks)
     }
     launch.codeBytes = image.codeBytes;
     return 0;
+}
+
+// One interactive run reserves just the image and stack. The test broker
+// calls both clients with the same inputs in opposite order and only accepts
+// a result when both independent iOS entry calls agree.
+int runSum(const char* left, const char* right)
+{
+    for (const char* arg : {left, right}) {
+        if (!arg || !*arg || strnlen(arg, 5) > 4 || strspn(arg, "0123456789") != strlen(arg)) return -1;
+    }
+    Reservation image, stackArea;
+    if (image.acquire(plan[0]) || stackArea.acquire(plan[1]) ||
+        mprotect(reinterpret_cast<void*>(stackTop - kPage), kPage, PROT_READ | PROT_WRITE)) return -2;
+    GuestLaunch launch;
+    launch.interactive = true;
+    const char* const args[][2] = {{left, right}, {right, left}, {}};
+    bool unused = false;
+    if (prepareGuest(launch, args, unused)) return -2;
+    const auto r = runWorkers(false, launch);
+    if (r.error || !r.isolated || !r.reaped || !r.rightsReleased || !r.released || !r.recycled ||
+        r.imports != 4 || r.messages != 4 || r.replies != 4 || r.values[0] != r.values[1] ||
+        r.values[0] < 0 || r.values[0] > 19998) return -2;
+    return r.values[0];
 }
 
 // Called only while our complete set of sample and stack addresses is reserved.
@@ -462,13 +486,14 @@ CompactResult inspectCompact()
             data.machFrame && data.errorFrame && data.stackArgs && data.stackLimits && data.nativeResult &&
             data.serviceData && data.serviceGuard;
         GuestLaunch launch;
-        if (result.layout) result.error = prepareGuest(launch, result.bindChecks);
+        constexpr const char* inputs[][2] = {{"17", "25"}, {"123", "456"}, {"19x", "8"}};
+        if (result.layout) result.error = prepareGuest(launch, inputs, result.bindChecks);
         result.scaleFirst = launch.imports[0] == TimeImport::Scale;
         result.guestBytes = launch.codeBytes;
         if (result.guestBytes) {
-            result.workers = testWorkers(false, launch);
+            result.workers = runWorkers(false, launch);
             if (result.workers.isolated && result.workers.released) {
-                const auto recovery = testWorkers(true, launch);
+                const auto recovery = runWorkers(true, launch);
                 result.disconnect = recovery.reaped && recovery.isolated && recovery.replies == 9 &&
                     recovery.messages == 9 && recovery.retries == 9 && recovery.recycled &&
                     recovery.imports == 4 && recovery.values[0] == -1 && recovery.values[1] == 579 &&

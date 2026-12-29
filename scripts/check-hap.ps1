@@ -35,7 +35,7 @@ try {
             if ($proc.ExitCode -or $elf -notmatch 'Machine:\s+AArch64' -or $elf -notmatch 'Type:\s+DYN' -or
                 $elf -match 'TEXTREL|libandroid\.so|liblog\.so|libart\.so') { throw "ELF check failed: $name" }
             if ($name -eq 'libikernel.so') {
-                foreach ($symbol in @('OrchardProbe','OrchardHostCheck')) {
+                foreach ($symbol in @('OrchardProbe','OrchardHostCheck','OrchardSum')) {
                     if ($elf -notmatch "GLOBAL\s+DEFAULT\s+\d+\s+$symbol\b") { throw "Missing export: $symbol" }
                 }
             }

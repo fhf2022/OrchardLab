@@ -20,6 +20,7 @@
 #include <string>
 
 namespace {
+std::mutex addressMutex;
 struct Report {
     int fd;
     void (*sink)(void*, const char*) = nullptr;
@@ -53,8 +54,7 @@ void addressSpace(const Report& r)
 {
     using namespace idroid::vm;
     // Serialize all tests using the upstream process-wide bitmap and address ceiling.
-    static std::mutex mutex;
-    std::lock_guard lock(mutex);
+    std::lock_guard lock(addressMutex);
     const int error = orchard::testReservation({kGuestLo, kGuestHiDefault - kGuestLo, "address", "4–96 GiB"});
     r.check("address", !error, error, "4–96 GiB");
     const auto layout = orchard::inspectLayout();
@@ -133,6 +133,11 @@ void addressSpace(const Report& r)
             r.check("disconnect", compact.disconnect, 0, "2 + 7 · EOF");
         }
     }
+    if (compact.released) {
+        r.check("interactive", orchard::runSum("9999", "9999") == 19998 &&
+            orchard::runSum("0", "0000") == 0 && orchard::runSum("11111", "0") == -1 &&
+            orchard::runSum("2a", "3") == -1 && orchard::runSum("", "4") == -1, 0, "0 · 19998 · 3 invalid");
+    }
 }
 
 void sharedPage(const Report& r, size_t page)
@@ -204,7 +209,13 @@ extern "C" __attribute__((visibility("default"))) void OrchardProbe(NativeChildP
     r.sendLine("done");
 }
 
-// In-process diagnostics only. Never start the guest or install signal handlers here.
+extern "C" __attribute__((visibility("default"))) int OrchardSum(const char* left, const char* right)
+{
+    std::lock_guard lock(addressMutex);
+    return orchard::runSum(left, right);
+}
+
+// In-process diagnostics only. Never start a guest OS or install signal handlers here.
 extern "C" __attribute__((visibility("default"))) void OrchardHostCheck(
     void* context, void (*sink)(void*, const char*))
 {

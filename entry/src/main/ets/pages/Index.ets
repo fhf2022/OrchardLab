@@ -12,6 +12,7 @@ const labels: Map<string, string> = new Map<string, string>([
   ['guest', 'iOS 专用样本的静态入口'], ['launch', '17 + 25 和 123 + 456 的运行结果'],
   ['badarg', '非数字参数拒绝'],
   ['imports', 'iOS 入口调用 BSD 与 Mach 时间函数'],
+  ['interactive', '独立运行与输入边界'],
   ['binding', 'Mach-O 导入槽位顺序'], ['bindguard', '异常符号表与入口拒绝'],
   ['client', '直接调用样本的指令比对'], ['gateway', 'ARM64 寄存器与条件标志'],
   ['reply', '直接分发结果读回'], ['guard', '越界及未支持的服务拒绝'],
@@ -64,43 +65,91 @@ class Result {
 @Component
 struct Index {
   @State busy: boolean = false;
+  @State computing: boolean = false;
+  @State expanded: boolean = false;
   @State rows: Result[] = [];
   @State status: string = '准备检测';
   @State note: string = '';
+  @State ready: boolean = false;
+  @State left: string = '17';
+  @State right: string = '25';
+  @State answer: string = '';
+  @State sampleNote: string = '';
 
   aboutToAppear(): void {
     this.check();
   }
 
+  valid(): boolean {
+    return /^[0-9]{1,4}$/.test(this.left) && /^[0-9]{1,4}$/.test(this.right);
+  }
+
+  async evaluate(): Promise<void> {
+    if (this.busy || this.computing || !this.ready || !this.valid()) return;
+    this.computing = true;
+    this.answer = '';
+    this.sampleNote = '正在运行两个工作进程';
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+      const value: number = await orchard.sum(this.left, this.right);
+      if (value >= 0) {
+        this.answer = value.toString();
+        this.sampleNote = '两次结果一致，已完成 4 次时间服务调用';
+      } else {
+        this.sampleNote = value === -1 ? '请输入 0 至 9999 的整数' : '运行失败，请重新检测';
+      }
+    } catch (_) {
+      this.sampleNote = '样本执行出错，请重新检测';
+    } finally {
+      this.computing = false;
+    }
+  }
+
   async check(): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || this.computing) return;
     this.busy = true;
+    this.ready = false;
+    this.expanded = false;
     this.rows = [];
+    this.answer = '';
+    this.sampleNote = '正在检查运行环境';
     this.status = '正在检测手机';
     this.note = '';
     try {
       const raw: string = await orchard.run();
-      const items: Result[] = raw.trim().split('\n').map((line: string) => new Result(line))
-        .filter((r: Result) => labels.has(r.key));
-      this.rows = items;
-      const issues = items.filter((r: Result) => r.state === 'fail').length;
-      const verified = items.filter((r: Result) => r.state === 'ok').length;
-      this.status = issues > 0 ? `${verified} 项通过，${issues} 项受阻` : `${verified} 项检测通过`;
-      const blocked = items.some((r: Result) => r.key === 'child' && r.detail === 'NCP=16010004');
-      const conflict = items.some((r: Result) => r.key === 'address' && r.detail === 'errno=17');
-      const compact = items.some((r: Result) => r.key === 'replay' && r.state === 'ok');
-      const copied = items.some((r: Result) => r.key === 'fork' && r.state === 'ok');
-      const isolated = items.some((r: Result) => r.key === 'private' && r.state === 'ok');
-      this.note = (blocked ? 'AbilityKit 子进程不可用。' : '') +
-        (isolated ? '两个工作进程已独立完成服务调用。' : copied ? 'POSIX 进程复制和共享页通过。' : '') +
-        (conflict ? '原定 92 GiB 地址范围有冲突。' : '') +
-        (compact ? '采用 68 GiB 连续区间后，样本装载和调用分发通过。' : '') +
-        '本次未启动 iOS。';
+      const items = raw.trim().split('\n').map((line: string) => new Result(line))
+        .filter((r: Result) => r.key !== 'start' && r.key !== 'end');
+      const control = (r: Result): boolean => r.state === 'fail' &&
+        ((r.key === 'child' && r.detail === 'NCP=16010004') ||
+          (r.key === 'address' && r.detail === 'errno=17'));
+      const passed = (key: string): boolean =>
+        items.filter((r: Result) => r.key === key && r.state === 'ok').length === 1;
+      const optional: string[] = ['support', 'library', 'socket', 'child', 'address', 'transport',
+        'worker', 'capacity', 'pac', 'seccomp'];
+      const required = Array.from(labels.keys()).filter((key: string) => !optional.includes(key));
+      const verified = required.filter(passed).length;
+      const controls = items.filter(control);
+      const issues = items.filter((r: Result) => r.state === 'fail' && !control(r));
+      const host = passed('library') && controls.some((r: Result) => r.key === 'child');
+      const child = passed('child') && passed('transport');
+      const conflict = controls.some((r: Result) => r.key === 'address');
+      this.ready = issues.length === 0 && verified === required.length &&
+        (host || child) && (conflict || passed('address'));
+      this.status = this.ready ? `${verified} 项必检通过` : `${verified} / ${required.length} 项通过，请查看明细`;
+      this.note = (host ? 'AbilityKit 子进程不可用。' : '') +
+        (conflict ? '原定 92 GiB 地址区间有冲突。' : '') +
+        (this.ready ? '已验证 POSIX 进程复制和 68 GiB 连续虚拟地址预留。' : '');
+      controls.forEach((r: Result) => { r.state = 'control'; });
+      this.rows = issues.concat(controls, items.filter((r: Result) => r.state === 'ok' || r.state === 'info'));
+      this.expanded = !this.ready;
+      this.sampleNote = this.ready ? '' : '检查未通过，暂不能运行样本';
     } catch (_) {
       this.status = '检测未完成，请重试';
+      this.sampleNote = '检测未完成';
     } finally {
       this.busy = false;
     }
+    if (this.ready) await this.evaluate();
   }
 
   @Builder
@@ -113,37 +162,101 @@ struct Index {
         Text(details.get(r.detail) ?? r.detail)
           .fontSize(13).fontColor('#536963').copyOption(CopyOptions.LocalDevice)
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Text(r.state === 'ok' ? '通过' : r.state === 'fail' ? '受阻' : '参考')
+      Text(r.state === 'ok' ? '通过' : r.state === 'fail' ? '未通过' : r.state === 'control' ? '对照' : '参考')
         .fontSize(13).fontColor(r.state === 'fail' ? '#A5361F' : '#405C54')
     }.padding({ top: 14, bottom: 14 }).width('100%')
+  }
+
+  @Builder
+  operand(first: boolean) {
+    TextInput({ text: first ? this.left : this.right, placeholder: '0–9999' })
+      .id(first ? 'operand-left' : 'operand-right')
+      .type(InputType.Number).inputFilter('[0-9]').maxLength(5)
+      .fontSize(21).fontWeight(FontWeight.Medium).fontColor('#103832')
+      .placeholderFont({ size: 14 }).placeholderColor('#63766F')
+      .padding({ left: 4, right: 4 }).textAlign(TextAlign.Center)
+      .layoutWeight(1).height(52).borderRadius(13).backgroundColor('#F6FAF4')
+      .enabled(this.ready && !this.computing)
+      .onChange((value: string) => {
+        if (first) this.left = value;
+        else this.right = value;
+        this.answer = '';
+        this.sampleNote = this.valid() ? '点击运行样本，查看新的返回值' : '每个数可输入 1 至 4 位数字';
+      })
+      .onSubmit(() => { this.evaluate(); })
+  }
+
+  @Builder
+  sample() {
+    Column({ space: 16 }) {
+      Row() {
+        Text('加法样本').fontSize(21).fontWeight(FontWeight.Bold).fontColor('#F5FAF5')
+        Blank()
+        Text('iOS  ·  ARM64').fontSize(13).fontWeight(FontWeight.Medium).fontColor('#BAE8CC')
+      }.width('100%')
+      Row({ space: 8 }) {
+        this.operand(true)
+        Text('+').fontSize(22).fontColor('#D1EEE0')
+        this.operand(false)
+        Text('=').fontSize(22).fontColor('#D1EEE0')
+        Text(this.answer || '—').id('guest-answer').layoutWeight(1.15)
+          .maxLines(1).minFontSize(17).maxFontSize(28).textAlign(TextAlign.Center)
+          .fontWeight(FontWeight.Bold).fontColor('#D4FF97')
+      }.width('100%')
+      Text(this.sampleNote).fontSize(13).lineHeight(20).fontColor('#D4E9DD')
+      Button(this.computing ? '正在运行…' : '运行样本')
+        .id('guest-run').enabled(this.ready && this.valid() && !this.computing)
+        .onClick(() => { this.evaluate(); })
+        .backgroundColor('#C6F58F').fontColor('#133D33').height(46).width('100%')
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(19).borderRadius(22).backgroundColor('#123D34')
   }
 
   build() {
     Column() {
       Scroll() {
-        Column({ space: 16 }) {
-          Text('果园实验室     /     P5 · ARM64 样本').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
-          Text(this.status).fontSize(27).fontWeight(FontWeight.Bold).fontColor('#103832')
-          Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}`)
+        Column({ space: 18 }) {
+          Row() {
+            Text('果园实验室').fontColor('#133D33').fontSize(26).fontWeight(FontWeight.Bold)
+            Blank()
+            Text('P5.3').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+          }.width('100%')
+          Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}  ·  原生 HAP`)
             .fontSize(14).fontColor('#536963')
-          if (this.note.length > 0) {
-            Text(this.note).fontSize(15).lineHeight(23).fontColor('#405C54')
-          }
-          Column() {
-            ForEach(this.rows, (r: Result, i: number) => {
-              if (i > 0) {
-                Divider().color('#E3EBE6')
+          this.sample()
+          Column({ space: 10 }) {
+            Row({ space: 10 }) {
+              Row().width(9).height(9).borderRadius(5)
+                .backgroundColor(this.ready ? '#128561' : this.busy ? '#758787' : '#B6442A')
+              Text(this.status).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#163E34')
+            }.width('100%')
+            if (this.note.length > 0) {
+              Text(this.note).fontSize(14).lineHeight(22).fontColor('#465F57')
+            }
+            if (this.rows.length > 0) {
+              Divider().color('#E2ECE6')
+              Button(this.expanded ? '收起检测明细' : '展开检测明细')
+                .type(ButtonType.Normal).fontColor('#14654A').height(38).width('100%')
+                .backgroundColor(Color.Transparent).onClick(() => { this.expanded = !this.expanded; })
+            }
+            if (this.expanded) {
+              Column() {
+                ForEach(this.rows, (r: Result, i: number) => {
+                  if (i > 0) {
+                    Divider().color('#E3EBE6')
+                  }
+                  this.row(r)
+                }, (r: Result) => r.key + r.detail)
               }
-              this.row(r)
-            }, (r: Result) => r.key + r.detail)
-          }.width('100%').backgroundColor(Color.White).borderRadius(20).padding({ left: 18, right: 18 })
-          Text('参考项仅展示接口查询结果。分段预留占用虚拟地址，实际只写入小型测试样本和测试栈。')
+            }
+          }.width('100%').alignItems(HorizontalAlign.Start).backgroundColor(Color.White)
+            .borderRadius(20).padding({ left: 18, right: 18, top: 18, bottom: 10 })
+          Text('仅运行随调试包签名的自编程序。未启动完整 iOS，也未加载第三方 IPA。')
             .fontSize(13).lineHeight(21).fontColor('#536963')
-        }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 22, bottom: 20 })
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 22, bottom: 16 })
       }.layoutWeight(1).scrollBar(BarState.Off)
       Button(this.busy ? '检测中…' : '重新检测')
-        .onClick(() => { this.check(); }).enabled(!this.busy)
-        .backgroundColor('#103832').height(50).width('100%').margin({ top: 10, bottom: 16 })
-    }.padding({ left: 20, right: 20 }).width('100%').height('100%').backgroundColor('#F5F7F3')
+        .onClick(() => { this.check(); }).enabled(!this.busy && !this.computing)
+        .backgroundColor('#DBECE1').fontColor('#123D34').height(48).width('100%').margin({ top: 8, bottom: 16 })
+    }.padding({ left: 20, right: 20 }).width('100%').height('100%').backgroundColor('#F4F7F3')
   }
 }
