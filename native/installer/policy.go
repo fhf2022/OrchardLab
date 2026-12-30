@@ -14,7 +14,7 @@ func orchardStamp(version string) string {
 	if !orchardLean {
 		return version
 	}
-	return strings.TrimSuffix(version, "\n") + "+orchard-local-6\n"
+	return strings.TrimSuffix(version, "\n") + "+orchard-local-7\n"
 }
 
 // Offline phone profile only. Keep first-boot migration, system security,
@@ -45,7 +45,8 @@ func orchardFilter(jobs map[string]any, protected, eager map[string]bool, progra
 			continue
 		}
 		switch filepath.Base(program(job)) {
-		case "logd_helper", "accountsd", "dmd", "nehelper",
+		case "assistantd", "linkd", "videocodecd", "followupd", "localizationswitcherd",
+			"logd_helper", "accountsd", "dmd", "nehelper",
 			"apsd", "cloudd", "identityservicesd", "locationd", "geod", "rapportd",
 			"accessoryd", "mobileassetd", "biomed", "corespeechd", "findmydeviced",
 			"usernotificationsd", "donotdisturbd", "liveactivitiesd", "PerfPowerTelemetryClientRegistrationService",

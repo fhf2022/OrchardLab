@@ -15,8 +15,9 @@ func orchardLeanJobs(jobs map[string]any) {
 }
 
 // The native loader needs the original arm64e cache. Reuse fwprep's CPU
-// fallbacks as verified overlays on the guest's private pages, including
-// the query_displays retry used by chronod (iDroid #1847).
+// fallbacks as verified overlays on the guest's private pages. Include
+// the regular phone cache fixes (chronod #1847, App Library, icon caching,
+// poster snapshots, app sizing). Keep the on-disk subcaches byte-identical.
 func orchardDisplay(root string) error {
 	dir := filepath.Join(root, "private/preboot/Cryptexes/OS", iosCacheDir)
 	f, err := os.Open(filepath.Join(dir, "dyld_shared_cache_arm64e"))
@@ -29,9 +30,9 @@ func orchardDisplay(root string) error {
 	if err != nil || hex.EncodeToString(uuid[:]) != phoneCacheUUID {
 		return errors.New("wrong display cache")
 	}
-	// This invocation is a dedicated fwprep process. Use the existing
-	// idroid-always slot for this CPU-only build. The CPU file also holds
-	// posterSnapshot and each file is limited to 64 instruction words.
+	// This is a single-purpose, CPU-only fwprep process. Every client of
+	// the phone cache uses all three overlays. Preserve the original groups
+	// and keep each under apply_cache_words' 64-word limit.
 	original := codePatches
 	defer func() { codePatches = original }()
 	codePatches = append([]codePatch(nil), original...)
@@ -50,15 +51,41 @@ func orchardDisplay(root string) error {
 			p.cpuSubcache = ".01"
 		case 0x1BFA6F470: // NeutrinoCore
 			p.cpuSubcache = ".15"
-		case 0x1A59AD2A8, 0x1A59AD100: // CoreImage
+		case 0x1A59AD2A8, 0x1A59AD100, 0x1A5F10D10: // CoreImage and Vision
 			p.cpuSubcache = ".09"
+		case 0x1CADFADFC: // PencilKit, same expected entry instruction as AccelServer
+			p.cpuSubcache = ".19"
+			p.sum = "b5b2271f7ac63bb3e8bda7bd86321f8f47e1f11565615786cc0eff39933d40fb"
+			p.cpuApp = true
+		case 0x222CE8D14, 0x222CE8D5C, 0x222CE8D74: // PosterBoard
+			p.cpuSubcache = ".36"
+		case 0x18BFF7CAC, 0x18C07A738: // ChronoServices IconStore
+			p.cpuSubcache = ".03"
+		case 0x1A88B49DC: // FrontBoard snapshots
+			p.cpuSubcache = ".11"
+			p.cpuApp = true
+		case 0x1C5B15168, layeredIconPC: // App Library and layered icons
+			p.cpuSubcache = ".17"
+			p.cpuApp = true
+		case 0x227045778, 0x2270457B8, fullScreenPC: // SpringBoard
+			p.cpuSubcache = ".36"
+			p.cpuApp = true
+		case 0x19692D6E4: // AVIOKit
+			p.cpuSubcache = ".05"
+		case 0x1B0929CE8: // CMCapture
+			p.cpuSubcache = ".13"
+		case 0x229366CC8, 0x229366B18, 0x229366B38, 0x229366B5C, 0x22C7A5298:
+			p.cpuSubcache = ".38" // AirPlay clocks and software video
 		default:
+			if p.cpuSubcache == "" {
+				return fmt.Errorf("unclassified phone cache fix at %#x", p.addr)
+			}
 			continue
 		}
-		p.always = true
+		p.always = !p.cpuApp
 		count++
 	}
-	if count != 8 {
+	if count != 28 {
 		return errors.New("unknown iDroid renderer configuration")
 	}
 	for _, p := range codePatches {
