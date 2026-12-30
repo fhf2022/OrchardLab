@@ -166,9 +166,16 @@ void addressSpace(const Report& r)
         std::string actual;
         const bool inputGuard = !orchard::helloReport("", actual) && !orchard::helloReport("ab/c", actual) &&
             !orchard::helloReport("12345678901234567", actual) && actual.empty();
-        r.check("terminal", inputGuard && orchard::helloReport("AB-1_xy", actual) &&
+        orchard::LazyCheck lazy;
+        r.check("terminal", inputGuard && orchard::helloReport("AB-1_xy", actual, &lazy) &&
             actual.find("/usr/local/bin/AB-1_xy\n") != std::string::npos && actual.ends_with("/orchard/AB-1_xy\n"),
             0, "2 × argv[0] · 3 invalid");
+        if (lazy.present) {
+            r.check("dynamicguest", lazy.metadata, 0, "ld64 · __stubs + __stub_helper");
+            r.check("dynamiclibs", lazy.providers, 0, "libdyld + libsystem_kernel");
+            r.check("dynamicguard", lazy.invalid, 0, "4 / 4");
+            r.check("dynamicbind", lazy.isolated, 0, "2 × 2 · COW");
+        }
         r.check("interactive", orchard::runSum("9999", "9999") == 19998 &&
             orchard::runSum("0", "0000") == 0 && orchard::runSum("11111", "0") == -1 &&
             orchard::runSum("2a", "3") == -1 && orchard::runSum("", "4") == -1, 0, "0 · 19998 · 3 invalid");

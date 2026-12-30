@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "direct.h"
+#include "runtime/lazy.h"
 #include "commpage.h"
 #include "darwin.h"
 #include "gen/trap_names.inc"
@@ -418,7 +419,7 @@ static int prepareGuest(GuestLaunch& launch, const char* const (&inputs)[3][2], 
 
 // Run the pinned upstream guest as a second executable, only after all
 // workers for the drawing program are gone. Reuse its main image address.
-static size_t runHello(const char* name, std::string* transcript)
+static size_t runHello(const char* name, std::string* transcript, LazyCheck* check = nullptr)
 {
     const Bytes file(hello_image, reinterpret_cast<uintptr_t>(hello_image_end) -
                                   reinterpret_cast<uintptr_t>(hello_image));
@@ -428,21 +429,31 @@ static size_t runHello(const char* name, std::string* transcript)
     const auto second = std::string("executable_path=/orchard/") + name;
     HelloSession session{{first.c_str(), second.c_str()}, {}};
     launch.hello = &session;
-    bool zero = false;
-    if (!decode(file, image) || image.count != 4 || image.serviceBytes || loadData(file, image, zero) ||
-        !bindHello(file, image.codeOffset, image.codeOffset + image.codeBytes, launch.imports)) return 0;
-    const auto* entry = reinterpret_cast<const uint8_t*>(&orchard_hello_main);
-    const Bytes code(reinterpret_cast<const uint8_t*>(kGuestLo + image.entry), image.codeBytes);
-    if (!matchesNative(code, entry, orchard_hello_end, reinterpret_cast<uintptr_t>(entry))) return 0;
+    runtime::LazyGuest linked;
+    if (check) {
+        runtime::File directory(AT_FDCWD, runtime::runtimeDir, true);
+        if (directory.fd >= 0) {
+            if (!linked.prepare(directory.fd, launch, *check)) return 0;
+        } else if (errno != ENOENT) return 0;
+    }
+    if (!launch.lazy) {
+        bool zero = false;
+        if (!decode(file, image) || image.count != 4 || image.serviceBytes || loadData(file, image, zero) ||
+            !bindHello(file, image.codeOffset, image.codeOffset + image.codeBytes, launch.imports)) return 0;
+        const auto* entry = reinterpret_cast<const uint8_t*>(&orchard_hello_main);
+        const Bytes code(reinterpret_cast<const uint8_t*>(kGuestLo + image.entry), image.codeBytes);
+        if (!matchesNative(code, entry, orchard_hello_end, reinterpret_cast<uintptr_t>(entry))) return 0;
+    }
     const auto r = runWorkers(false, launch);
     if (r.error || !r.isolated || !r.reaped || !r.released || !r.recycled || !r.processes || !r.unbound ||
         !r.rightsReleased || r.identities != 2 || r.lines != 2 || r.imports != 4 || r.stackCalls != 4 ||
         r.messages != 4 || r.replies != 4 || r.retries != 4) return 0;
+    if (launch.lazy && !(check->isolated = linked.unchanged())) return 0;
     if (transcript) *transcript = std::move(session.transcript);
-    return image.codeBytes;
+    return launch.lazy ? kPage : image.codeBytes;
 }
 
-bool helloReport(const char* name, std::string& text)
+bool helloReport(const char* name, std::string& text, LazyCheck* check)
 {
     text.clear();
     constexpr auto alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -452,7 +463,8 @@ bool helloReport(const char* name, std::string& text)
         mprotect(reinterpret_cast<void*>(stackTop - kPage), kPage, PROT_READ | PROT_WRITE) ||
         mprotect(reinterpret_cast<void*>(direct::stackLow), direct::stackHigh - direct::stackLow,
                  PROT_READ | PROT_WRITE)) return false;
-    return runHello(name, &text) && !text.empty();
+    LazyCheck local;
+    return runHello(name, &text, check ? check : &local) && !text.empty();
 }
 
 // One interactive run reserves just the image and stack. The test broker

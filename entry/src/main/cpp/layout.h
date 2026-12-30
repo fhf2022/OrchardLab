@@ -94,6 +94,9 @@ struct HelloSession {
     std::string transcript;
     const char* path(unsigned i) const { return apple[i] + sizeof("executable_path=") - 1; }
 };
+struct LazyCheck {
+    bool present = false, metadata = false, providers = false, invalid = false, isolated = false;
+};
 struct GuestLaunch {
     const char* inputs[3][2]{};
     size_t codeBytes = 0;
@@ -101,6 +104,8 @@ struct GuestLaunch {
     GuestImport imports[importCount]{};
     bool interactive = false;
     HelloSession* hello = nullptr;
+    bool lazy = false;
+    uintptr_t offsets[helloImports]{};
     unsigned rounds = 1;
 };
 bool bindHello(std::span<const uint8_t> file, uint64_t codeStart, uint64_t codeEnd,
@@ -109,7 +114,7 @@ size_t verifyDrawingLibrary(std::span<const uint8_t> file, bool testErrors);
 bool bindImports(std::span<const uint8_t> file, uint64_t codeEnd, GuestImport (&imports)[importCount]);
 bool testImportErrors(std::span<const uint8_t> file, uint64_t codeEnd);
 WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* frame = nullptr);
-bool helloReport(const char* name, std::string& text);
+bool helloReport(const char* name, std::string& text, LazyCheck* check = nullptr);
 int runSum(const char* left, const char* right, GuestFrame* frame = nullptr);
 
 struct CompactResult {

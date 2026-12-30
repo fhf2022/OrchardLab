@@ -54,7 +54,7 @@ bool Image::parse(Bytes bytes, const Space* cache)
     const auto commands = bytes.slice(kHeaderSize, h.sizeofcmds);
     uint32_t off = 0;
     uint64_t start = 0;
-    Bytes exportInfo, chainInfo;
+    Bytes exportInfo, chainInfo, legacy;
     bool text = false, pc = false, relative = false;
     Segment link{};
     for (unsigned i = 0; i < h.ncmds; ++i) {
@@ -114,6 +114,10 @@ bool Image::parse(Bytes bytes, const Space* cache)
                 if (n != 24 || uuid) return false;
                 uuid = c.slice(8, 16);
                 break;
+            case 0x80000022: // LC_DYLD_INFO_ONLY
+                if (n != 48 || legacy) return false;
+                legacy = c;
+                break;
             case chainedCommand: case exportsCommand: {
                 auto& info = cmd == chainedCommand ? chainInfo : exportInfo;
                 if (n != 16 || info) return false;
@@ -131,11 +135,18 @@ bool Image::parse(Bytes bytes, const Space* cache)
     if (off != h.sizeofcmds || !text || !link.fileSize || (relative && start > UINT64_MAX - base)) return false;
     entry = relative ? base + start : start;
     if (type != 6 && (!pc || !entry || (entry & 3) || !contains(entry, 5))) return false;
-    auto payload = [&](Bytes record) -> Bytes {
-        auto pos = record.u32(8), length = record.u32(12);
+    auto payload = [&](Bytes record, unsigned field = 8) -> Bytes {
+        auto pos = record.u32(field), length = record.u32(field + 4);
         if (pos < link.offset || length > link.fileSize || pos - link.offset > link.fileSize - length) return {};
         return cache ? cache->view(link.address + (pos - link.offset), length) : file.slice(pos, length);
     };
+    if (legacy && !cache) {
+        if (chainInfo || legacy.u32(28)) return false;
+        rebases = payload(legacy);
+        binds = payload(legacy, 16);
+        lazyBinds = payload(legacy, 32);
+        exports = payload(legacy, 40);
+    }
     if (exportInfo) exports = payload(exportInfo);
     if (chainInfo) fixups = payload(chainInfo);
     return (!exportInfo || !exportInfo.u32(12) || exports) && (!chainInfo || fixups);

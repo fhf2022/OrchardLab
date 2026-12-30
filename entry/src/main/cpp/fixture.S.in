@@ -24,6 +24,31 @@ draw_image_end:
 hello_image:
 .incbin "@HELLO@"
 hello_image_end:
+.balign 8
+.global dynamic_image, dynamic_image_end
+.hidden dynamic_image, dynamic_image_end
+dynamic_image:
+.incbin "@DYNAMIC@"
+dynamic_image_end:
+
+// The signed executable slice contains the guest linker's real __stubs and
+// __stub_helper, as well as __text and __cstring. Do not edit these bytes.
+.section .orchard_program,"ax",@progbits
+.balign 16384
+.global orchard_dynamic_main
+.hidden orchard_dynamic_main
+.type orchard_dynamic_main, %function
+orchard_dynamic_main:
+.incbin "@DYNAMIC@", 16384, 16384
+.size orchard_dynamic_main, . - orchard_dynamic_main
+.section .orchard_tables,"aw",@nobits
+.balign 16384
+.global orchard_dynamic_got, orchard_lazy_table
+.hidden orchard_dynamic_got, orchard_lazy_table
+orchard_dynamic_got:
+.space 16384
+orchard_lazy_table:
+.space 16384
 
 // Statically linked at build time, part of the HAP's signed native library.
 .section .text.orchard_guest,"ax",@progbits
@@ -89,6 +114,8 @@ hello_strings_end:
 .endm
 signed_entry orchard_enter_main, orchard_guest_main
 signed_entry orchard_enter_hello, orchard_hello_main
+signed_entry orchard_enter_dynamic, orchard_dynamic_main
+#include "@LAZY_API@"
 
 .balign 16
 .global orchard_abi

@@ -13,6 +13,7 @@ target_sources(ikernel PRIVATE probe.cpp runtime/mapping.cpp runtime/cache.cpp r
     runtime/trie.cpp runtime/chains.cpp runtime/resolver.cpp
     runtime/slides.cpp
     runtime/relocation.cpp
+    runtime/lazy.cpp
     runtime/diagnostics.cpp)
 # The debug package also walks all v5 chains in the optional local runtime.
 set_source_files_properties(runtime/slides.cpp TARGET_DIRECTORY ikernel PROPERTIES COMPILE_OPTIONS "-O2")
@@ -85,6 +86,27 @@ add_custom_command(OUTPUT "${HELLO}" "${HELLO_TEXT}" "${HELLO_STRINGS}" "${HELLO
   DEPENDS "${HELLO_SOURCE}" "${MINILIB}/printf.c" "${MINILIB}/stdio.h" "${MINILIB}/unistd.h"
           "${GUEST_TBD}" "${HELLO_CHECK}"
   BYPRODUCTS hello.o printf.o VERBATIM)
+# A second link of the unchanged upstream guest, using the real installation
+# name and only our interface declarations. No SDK or vendor code is linked.
+set(DYNAMIC "${CMAKE_CURRENT_BINARY_DIR}/dynamic.macho")
+set(SYSTEM_TBD "${CMAKE_CURRENT_BINARY_DIR}/GuestSystem.tbd")
+file(CONFIGURE OUTPUT "${SYSTEM_TBD}" CONTENT [=[--- !tapi-tbd-v3
+archs: [ arm64 ]
+platform: ios
+install-name: '/usr/lib/libSystem.B.dylib'
+exports:
+  - archs: [ arm64 ]
+    symbols: [ _getpid, _write, dyld_stub_binder ]
+...
+]=] @ONLY)
+set(LAZY_API "${ROOT}/tests/lazy-api.S")
+set(SECTIONS "${CMAKE_CURRENT_SOURCE_DIR}/guest-sections.ld")
+add_custom_command(OUTPUT "${DYNAMIC}"
+  COMMAND "${FIXTURE_LD}" -arch arm64 -platform_version ios 16.0 16.0 -e _main
+          -o "${DYNAMIC}" hello.o printf.o "${SYSTEM_TBD}"
+  DEPENDS "${HELLO}" "${SYSTEM_TBD}" VERBATIM)
+target_link_options(ikernel PRIVATE "-Wl,-T,${SECTIONS}")
+set_property(TARGET ikernel APPEND PROPERTY LINK_DEPENDS "${SECTIONS}")
 set(RETURN_SOURCE "${ROOT}/tests/arm64e.c")
 set(RETURN_TEXT "${CMAKE_CURRENT_BINARY_DIR}/return.text")
 set(RETURN_CHECK "${CMAKE_CURRENT_SOURCE_DIR}/check-return.cmake")
@@ -97,11 +119,11 @@ add_custom_command(OUTPUT "${RETURN_TEXT}"
   COMMAND "${CMAKE_COMMAND}" -E rm -f return.copy
   DEPENDS "${RETURN_SOURCE}" "${RETURN_CHECK}" BYPRODUCTS return.o return.macho VERBATIM)
 configure_file(fixture.S.in fixture.S @ONLY)
-add_custom_target(fixture_data DEPENDS "${SAMPLE}" "${GUEST}" "${GUEST_TEXT}" "${DRAW}" "${DRAW_TEXT}" "${RETURN_TEXT}"
+add_custom_target(fixture_data DEPENDS "${DYNAMIC}" "${SAMPLE}" "${GUEST}" "${GUEST_TEXT}" "${DRAW}" "${DRAW_TEXT}" "${RETURN_TEXT}"
                   "${HELLO}" "${HELLO_TEXT}" "${HELLO_STRINGS}" "${HELLO_PAD}")
 add_dependencies(ikernel fixture_data)
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/fixture.S" TARGET_DIRECTORY ikernel
-  PROPERTIES OBJECT_DEPENDS "${SAMPLE};${GUEST};${GUEST_TEXT};${GUEST_API};${DRAW};${DRAW_TEXT};${RETURN_TEXT};${HELLO};${HELLO_TEXT};${HELLO_STRINGS};${HELLO_PAD}")
+  PROPERTIES OBJECT_DEPENDS "${DYNAMIC};${LAZY_API};${SAMPLE};${GUEST};${GUEST_TEXT};${GUEST_API};${DRAW};${DRAW_TEXT};${RETURN_TEXT};${HELLO};${HELLO_TEXT};${HELLO_STRINGS};${HELLO_PAD}")
 target_sources(ikernel PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fixture.S" layout.cpp imports.cpp surfaces.cpp)
 # Keep the guest dispatcher and assembly symbols local to this shared object.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/kernel/exports.map"

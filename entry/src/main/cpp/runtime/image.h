@@ -23,6 +23,7 @@ struct Image {
     std::vector<Dependency> libraries;
     std::vector<Segment> segments;
     Bytes uuid, exports, fixups, file;
+    Bytes rebases, binds, lazyBinds;
     bool parse(Bytes bytes, const Space* cache = nullptr);
     bool fromCache(const Space& cache, uint64_t address);
     bool contains(uint64_t address, unsigned prot = 1) const;

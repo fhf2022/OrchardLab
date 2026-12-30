@@ -134,7 +134,10 @@ struct GuestApi {
     uintptr_t hostSp;
     uintptr_t guestSp;
     uintptr_t entrySp;
+    uintptr_t lazyOffset[helloImports];
+    uintptr_t lazyHits;
 };
+static_assert(offsetof(GuestApi, lazyOffset) == 80 && offsetof(GuestApi, lazyHits) == 96);
 static_assert(offsetof(GuestApi, hostSp) == 56 && offsetof(GuestApi, guestSp) == 64);
 GuestApi* currentApi = nullptr;
 
@@ -231,6 +234,10 @@ GuestFrame* clientFrame() { return onHost() ? currentSlot->frame : nullptr; }
 static_assert(sizeof(GuestTime) == 16 && sizeof(GuestTimebase) == 8);
 extern "C" int orchard_enter_main(uintptr_t, GuestApi*);
 extern "C" int orchard_enter_hello(uintptr_t, GuestApi*);
+extern "C" int orchard_enter_dynamic(uintptr_t, GuestApi*);
+extern "C" volatile uintptr_t orchard_lazy_table[];
+extern "C" void orchard_lazy_pid();
+extern "C" void orchard_lazy_write();
 
 int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input = nullptr)
 {
@@ -248,6 +255,10 @@ int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input =
         p[argc + 2] || p[argc + 4] || p[argc + 6]) return -2;
     GuestApi imports{};
     imports.entrySp = sp;
+    if (launch.lazy) {
+        imports.lazyOffset[0] = launch.offsets[0];
+        imports.lazyOffset[1] = launch.offsets[1];
+    }
     for (unsigned i = 0; i < (launch.hello ? helloImports : importCount); ++i) {
         switch (launch.imports[i]) {
             case GuestImport::Clock: imports.slots[i] = reinterpret_cast<uintptr_t>(&readClock); break;
@@ -261,8 +272,12 @@ int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input =
     }
     const auto before = localSp();
     currentApi = &imports;
-    const int result = launch.hello ? orchard_enter_hello(sp, &imports) : orchard_enter_main(sp, &imports);
+    const int result = launch.lazy ? orchard_enter_dynamic(sp, &imports) :
+        launch.hello ? orchard_enter_hello(sp, &imports) : orchard_enter_main(sp, &imports);
     currentApi = nullptr;
+    if (launch.lazy && (imports.lazyHits != helloImports ||
+        orchard_lazy_table[0] != reinterpret_cast<uintptr_t>(&orchard_lazy_pid) ||
+        orchard_lazy_table[1] != reinterpret_cast<uintptr_t>(&orchard_lazy_write))) return -2;
     return localSp() == before ? result : -2;
 }
 

@@ -13,13 +13,13 @@ try {
     foreach ($required in @('ets/modules.abc','libs/arm64-v8a/libc++_shared.so')) {
         if (!$zip.GetEntry($required).Length) { throw "Missing $required" }
     }
-    if ($zip.Entries.FullName -match '(\.(apk|dex|ipa|ipsw|dmg|aea|p12|p7b)$)|(^|/)rootfs/') { throw 'Unexpected payload' }
+    if ($zip.Entries.FullName -match '(\.(apk|dex|ipa|ipsw|dmg|aea|p12|p7b)$)|(^|/)(rootfs/|dyld_shared_cache_[^/]*$|dyld$|launchd$)') { throw 'Unexpected payload' }
     foreach ($name in @('liborchard.so','libikernel.so')) {
         $item = $zip.GetEntry("libs/arm64-v8a/$name")
         if (!$item.Length) { throw "Missing $name" }
         $proc = [Diagnostics.Process]::new()
         $proc.StartInfo.FileName = "$NativeSdk\llvm\bin\llvm-readelf.exe"
-        $proc.StartInfo.Arguments = '--wide --file-header --program-headers --dynamic --dyn-syms -'
+        $proc.StartInfo.Arguments = '--wide --file-header --section-headers --program-headers --dynamic --dyn-syms -'
         $proc.StartInfo.UseShellExecute = $false
         $proc.StartInfo.RedirectStandardInput = $true
         $proc.StartInfo.RedirectStandardOutput = $true
@@ -43,6 +43,12 @@ try {
                 if ($flags.Contains('W') -and $flags.Contains('E')) { throw "Writable executable segment: $name" }
             }
             if ($name -eq 'libikernel.so') {
+                $code = [regex]::Match($elf,'(?m)\.orchard_program\s+PROGBITS\s+([0-9a-f]+)\s+[0-9a-f]+\s+0*4000\s+00\s+AX\s')
+                $tables = [regex]::Match($elf,'(?m)\.orchard_tables\s+NOBITS\s+([0-9a-f]+)\s+[0-9a-f]+\s+0*8000\s+00\s+WA\s')
+                if (!$code.Success -or !$tables.Success -or
+                    [Convert]::ToInt64($tables.Groups[1].Value,16) - [Convert]::ToInt64($code.Groups[1].Value,16) -ne 16384) {
+                    throw 'Signed guest code/table layout changed.'
+                }
                 foreach ($symbol in @('OrchardProbe','OrchardHostCheck','OrchardSum','OrchardHello')) {
                     if ($elf -notmatch "GLOBAL\s+DEFAULT\s+\d+\s+$symbol\b") { throw "Missing export: $symbol" }
                 }
