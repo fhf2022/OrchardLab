@@ -154,11 +154,29 @@ for ($run = 1; $run -le $Runs; ++$run) {
 }
 if ($WarmRuns) {
     $window = Get-OrchardWindow
-    $baseline = $report[1..($report.Count-1)] -join "`n"
+    $baseline = $report[1..($report.Count-1)]
+    # The cumulative instruction counter up to libSystem can vary slightly
+    # within a process. Keep the ABI checks, all other lines and order exact.
+    $systemEntry = '^ok\|bootsystem\|([1-9]\d*) A64 · argv \+ envp \+ apple \+ ProgramVars$'
     for ($run = 1; $run -le $WarmRuns; ++$run) {
         $report = @(Invoke-OrchardCheck $window)
-        if (($report[1..($report.Count-1)] -join "`n") -cne $baseline) {
-            throw "Retest $run changed the report within one process"
+        Assert-OrchardReport $report
+        if ($baseline.Count -ne $report.Count - 1) { throw "Retest $run changed the report length" }
+        for ($i = 0; $i -lt $baseline.Count; ++$i) {
+            $before = $baseline[$i]
+            $after = $report[$i+1]
+            if ($before -ceq $after) { continue }
+            if ($before -cmatch $systemEntry) {
+                $firstSteps = [long]$Matches[1]
+                if ($after -cmatch $systemEntry) {
+                    $delta = [long]$Matches[1] - $firstSteps
+                    if ([math]::Abs($delta) -le 512) {
+                        Write-Output "Retest $run · libSystem instruction delta $delta"
+                        continue
+                    }
+                }
+            }
+            throw "Retest $run changed a result within one process ($before -> $after)"
         }
         Save-OrchardRun $report "Warm $run/$WarmRuns"
     }

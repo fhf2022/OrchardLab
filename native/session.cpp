@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "macos/session.h"
+#include "ohos/cache_history.h"
+#include "fork_data.h"
 #include "fixtures/ikernel_root.h"
 #include "kernel/vm.h"
 #include "kernel/darwin.h"
@@ -13,6 +15,15 @@
 #include <unistd.h>
 
 int honguo_ikernel_main(int argc, char** argv);
+
+extern "C" __attribute__((visibility("default"))) bool OrchardHasGraphics()
+{
+#ifdef ORCHARD_HAS_GRAPHICS
+    return true;
+#else
+    return false;
+#endif
+}
 
 namespace {
 // PLR-AL30's app environment occupies the 75 GiB area. Preserve the
@@ -113,6 +124,8 @@ int phoneEntry(int argc, char** argv)
             return 124;
         }
         if (chdir(home.c_str())) return 124;
+        if (full && !format && honguo::cache_text::history && honguo::cache_text::history->phoneLean)
+            orchard::boot::compactData();
         idroid::vm::g_guest_hi = phoneTop;
         dprintf(2, "orchard-root type=%s top=72\n", format ? "staging" : full ? "system" : "diagnostic");
         return honguo_ikernel_main(argc, argv);

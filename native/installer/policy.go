@@ -8,24 +8,47 @@ import (
 
 // Like Honguo's offline option, this is local to one fwprep invocation.
 // Version the derived cache so returning to standard always reads .orig.
-var orchardLean bool
+var orchardLean, orchardVideo bool
+
+func phoneZoneName(zone string) bool {
+	if zone == "" || len(zone) >= 128 {
+		return false
+	}
+	for _, component := range strings.Split(zone, "/") {
+		if component == "" {
+			return false
+		}
+		for _, c := range component {
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+				(c >= '0' && c <= '9') || c == '-' || c == '+' || c == '_') {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 func orchardNeedsSetupRefresh(prefs map[string]any) bool {
 	return prefs["SetupDone"] == false && prefs["SetupFinishedAllSteps"] == true && prefs["ForceNoBuddy"] == true
 }
 
-func orchardStamp(version string) string {
+func orchardStamp(version string, helpers bool) string {
 	suffix := "+orchard-arm64e-1\n"
 	if orchardLean {
-		suffix = "+orchard-local-8\n"
+		suffix = "+orchard-local-11\n"
+		if orchardVideo {
+			suffix = "+orchard-local-11-video1\n"
+		}
+	}
+	if !helpers {
+		suffix = "+core" + suffix
 	}
 	return strings.TrimSuffix(version, "\n") + suffix
 }
 
-// Offline phone profile only. Keep first-boot migration, system security,
-// the original DNS-SD provider and the widget pipeline. The separate
-// iDroid DNS helper is included in the standard profile only.
-// Hardware, audio and sync services are available in standard mode.
+// Lean profile. Keep first-boot migration, system security, widgets, the
+// audio mixer, and iDroid's network and installer services. The bundled
+// CoreAudio driver feeds the foreground renderer through audio.sock.
 func orchardFilter(jobs map[string]any, protected, eager map[string]bool, program func(map[string]any) string) int {
 	omitted := 0
 	for key, raw := range jobs {
@@ -37,7 +60,7 @@ func orchardFilter(jobs map[string]any, protected, eager map[string]bool, progra
 		switch label {
 		case "com.apple.powerexceptionsd", "com.apple.PerfPowerServices",
 			"com.apple.WirelessRadioManager", "com.apple.aonsensed",
-			"com.apple.seld", "com.apple.bluetoothd", "com.apple.audiomxd":
+			"com.apple.seld", "com.apple.bluetoothd":
 			delete(jobs, key)
 			omitted++
 			continue
@@ -49,7 +72,23 @@ func orchardFilter(jobs map[string]any, protected, eager map[string]bool, progra
 			label == "com.apple.dasd" || label == "com.apple.systemstatusd" {
 			continue
 		}
-		switch filepath.Base(program(job)) {
+		// The store catalog repeatedly starts appstored under phone memory
+		// pressure. IPA installs use iDroid's inbox, LS and installd. Keep
+		// those, StoreKit and the activation and device policy services.
+		switch label {
+		case "com.apple.appstored", "com.apple.appstorecomponentsd", "com.apple.amsaccountsd",
+			"com.apple.itunesstored", "com.apple.jetpackassetd":
+			delete(jobs, key)
+			omitted++
+			continue
+		}
+		// GPU sessions offer iDroid's VideoToolbox H.264 endpoint.
+		// The CPU profile still uses exactly the previous job table.
+		base := filepath.Base(program(job))
+		if orchardVideo && (base == "videocodecd" || base == "mediaplaybackd") {
+			continue
+		}
+		switch base {
 		case "assistantd", "linkd", "videocodecd", "followupd", "localizationswitcherd",
 			"logd_helper", "accountsd", "dmd", "nehelper",
 			"apsd", "cloudd", "identityservicesd", "locationd", "geod", "rapportd",

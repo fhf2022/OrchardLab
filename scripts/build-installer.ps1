@@ -1,5 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Reproduce the Honguo Go/arm64 TLS and startup overlays without WSL.
+param(
+    [ValidateSet('Auto','Core','Upstream')][string]$GuestMode='Auto',
+    [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$LocalGuestSha256,
+    [switch]$WithGpu,
+    [switch]$TestOnly
+)
 . "$PSScriptRoot\env.ps1"
 $gp="$ProjectRoot\out\go"
 $env:GOROOT="$ProjectRoot\out\tools\go"
@@ -28,7 +34,15 @@ if (!(Test-Path -LiteralPath "$env:GOROOT\bin\go.exe")) {
 }
 if ((go version) -notmatch 'go1\.26\.12 windows/amd64') { throw 'Expected project Go 1.26.12' }
 Push-Location $fw
-try { Invoke-Checked go @('mod','download') } finally { Pop-Location }
+try {
+    if ($TestOnly) {
+        $tests = @('policy.go','ipa.go','share.go','documents.go','share_windows.go','policy_test.go','ipa_test.go','share_test.go','documents_test.go')
+        $files = @($tests | ForEach-Object { Join-Path "$ProjectRoot\native\installer" $_ })
+        Invoke-Checked go (@('test','-count=1','-v') + $files)
+        return
+    }
+    Invoke-Checked go @('mod','download')
+} finally { Pop-Location }
 $work="$gp\build";$ms="$work\fwprep";$ap="$work\apfs";$drv="$ProjectRoot\out\logs\go-build.log";
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 if (!(Test-Path $ap)) {
@@ -54,12 +68,34 @@ git -C $ms -c core.autocrlf=false apply --no-index --whitespace=error "$ProjectR
 if ($LASTEXITCODE) { throw 'iOS installer patch' }
 Copy-Item "$ProjectRoot\native\installer\policy.go" "$ms\orchard_policy.go" -Force
 Copy-Item "$ProjectRoot\native\installer\services.go" "$ms\orchard_services.go" -Force
+Copy-Item "$ProjectRoot\native\installer\ipa.go" "$ms\orchard_ipa.go" -Force
+Copy-Item "$ProjectRoot\native\installer\documents.go" "$ms\orchard_documents.go" -Force
+Copy-Item "$ProjectRoot\native\installer\share.go" "$ms\orchard_share.go" -Force
+Copy-Item "$ProjectRoot\native\installer\share_linux.go" "$ms\orchard_share_linux.go" -Force
 Copy-Item "$ProjectRoot\native\installer\phone.go" "$ms\orchard.go" -Force
 Copy-Item "$ProjectRoot\native\installer\assets.go" "$ms\orchard_assets.go" -Force
-$cli=Get-Command gh.exe -ErrorAction SilentlyContinue
-$gh=if ($cli) { $cli.Source } else { "$env:ProgramFiles\GitHub CLI\gh.exe" }
-Invoke-Checked python @('-B',"$ProjectRoot\native\installer\guest.py","$port\guest.lock",
-    "$ProjectRoot\out\tools\guest.zip","$ms\orchard-guest",$gh)
+Copy-Item "$ProjectRoot\native\installer\core.go" "$ms\orchard_core.go" -Force
+$profileFile = if ($WithGpu) { 'graphics.go' } else { 'software.go' }
+Copy-Item "$ProjectRoot\native\installer\$profileFile" "$ms\orchard_graphics.go" -Force
+$archive="$ProjectRoot\out\tools\guest.zip"
+if ($LocalGuestSha256 -and $GuestMode -ne 'Auto') { throw 'Specify either GuestMode or LocalGuestSha256.' }
+$tags=@()
+if ($GuestMode -eq 'Core' -or ($GuestMode -eq 'Auto' -and !$LocalGuestSha256 -and !(Test-Path -LiteralPath $archive))) {
+    # Keep a clean checkout buildable after upstream Actions artifacts expire.
+    if($WithGpu) { throw 'The iOS graphics driver requires a verified guest archive.' }
+    $tags=@('-tags=orchard_core')
+    Write-Host 'Source build without optional iDroid helpers.'
+} else {
+    $cli=Get-Command gh.exe -ErrorAction SilentlyContinue
+    $gh=if ($cli) { $cli.Source } else { "$env:ProgramFiles\GitHub CLI\gh.exe" }
+    if ($LocalGuestSha256) { $archive="$ProjectRoot\out\tools\guest-local.zip" }
+    $arguments=@('-B',"$ProjectRoot\native\installer\guest.py","$port\guest.lock",
+        $archive,"$ms\orchard-guest",$gh)
+    if ($LocalGuestSha256) { $arguments += $LocalGuestSha256 }
+    if ($WithGpu) { $tags=@('-tags=orchard_gpu'); $arguments += '--graphics' }
+    Invoke-Checked python $arguments
+    Write-Host 'Building with arm64e iDroid helpers.'
+}
 $rt="$env:GOROOT\src\runtime"
 $srcTls="$rt\tls_arm64.s"
 $srcStart="$rt\rt0_linux_arm64.s"
@@ -78,6 +114,6 @@ Push-Location $ms
 try {
 go mod edit '-replace=github.com/blacktop/go-apfs=../apfs'
 if ($LASTEXITCODE){throw 'go mod edit'}
-go build "-overlay=$work\overlay.json" -trimpath -buildmode=c-archive '-ldflags=-s -w' -o "$work\fwprep.a" . *> $drv
+go build @tags "-overlay=$work\overlay.json" -trimpath -buildmode=c-archive '-ldflags=-s -w' -o "$work\fwprep.a" . *> $drv
 if ($LASTEXITCODE) { Get-Content $drv -Tail 10; throw 'fwprep build failed' }
 } finally { Pop-Location }

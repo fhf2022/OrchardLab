@@ -7,13 +7,20 @@ export interface PanelInfo {
   panelConnection: number;
   firstVariedFrame: number;
   displayError: number;
+  appFault: number;
 }
 export const panelSurface: (id: string, attached: boolean) => number;
+export const phoneStatus: (zone: string, percent: number, state: number, plug: number, present: number,
+  temperature: number, millivolts: number, milliamps: number) => void;
 export const panelState: () => PanelInfo;
 export const panelEvent: (kind: number, slot: number, phase: number, x: number, y: number, ns: number, connection: number) => number;
 export const panelForeground: (visible: boolean) => number;
 export const session: (action: number) => Promise<string>;
 export const sessionStatus: () => string;
+export const importIpa: (fd: number) => Promise<string>;
+export const ipaStatus: () => string;
+export const shareFiles: (action: number, fd: number, argument: string) => Promise<string>;
+export const graphicsAvailable: () => boolean;
 export const stop: () => void;
 export const run: () => Promise<string>;
 export const hello: (name: string) => Promise<string>;

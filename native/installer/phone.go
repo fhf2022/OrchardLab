@@ -15,6 +15,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"syscall"
+	"unsafe"
 
 	"github.com/blacktop/go-plist"
 )
@@ -232,8 +233,46 @@ func orchardFailure(err error) {
 	fmt.Printf("failure type=%T errno=%d\n", err, code)
 }
 
+// The disposable worker receives a duplicated picker fd and two bounded
+// buffers. Never send guest names, user text or picker URIs to diagnostic logs.
+//
+//export OrchardShare
+func OrchardShare(action, input C.int, argument, reply *C.char, capacity C.int) C.int {
+	if argument == nil || reply == nil || capacity != 65536 || action < 0 || action > 6 {
+		return 1
+	}
+	runtime.GOMAXPROCS(2)
+	debug.SetMemoryLimit(64 << 20)
+	syscall.Umask(0022)
+	dir := filepath.Join(orchardDir, "system/root")
+	var f *os.File
+	if input >= 0 {
+		f = os.NewFile(uintptr(input), "document")
+		if f == nil {
+			return 1
+		}
+		defer f.Close()
+	}
+	var free int64
+	if action == 1 || action == 4 {
+		var st syscall.Statfs_t
+		if err := syscall.Statfs(dir, &st); err != nil {
+			return 1
+		}
+		free = int64(st.Bavail)*int64(st.Bsize) - (256 << 20)
+	}
+	result := shareRequest(dir, int(action), f, C.GoString(argument), free)
+	if len(result) >= int(capacity) || len(result) == 0 {
+		return 1
+	}
+	dst := unsafe.Slice((*byte)(unsafe.Pointer(reply)), int(capacity))
+	copy(dst, result)
+	dst[len(result)] = 0
+	return 0
+}
+
 //export OrchardPrepare
-func OrchardPrepare(mode C.int) C.int {
+func OrchardPrepare(mode, input C.int, zone *C.char) C.int {
 	if workers > 4 {
 		workers = 4
 	}
@@ -242,8 +281,52 @@ func OrchardPrepare(mode C.int) C.int {
 	debug.SetMemoryLimit(768 << 20)
 	syscall.Umask(0022)
 	fmt.Println("step go-runtime")
-	if mode == 2 || mode == 3 {
-		if err := orchardServices(mode == 3); err != nil {
+	if mode == 4 {
+		if !orchardHelpers {
+			return 64
+		}
+		f := os.NewFile(uintptr(input), "selected.ipa")
+		if f == nil {
+			return 65
+		}
+		defer f.Close()
+		dir := filepath.Join(orchardDir, "system/root")
+		var stat syscall.Statfs_t
+		if err := syscall.Statfs(dir, &stat); err != nil {
+			return 66
+		}
+		free := uint64(stat.Bavail) * uint64(stat.Bsize)
+		const reserve = 256 << 20
+		if free < reserve {
+			return 67
+		}
+		id, err := ipaStage(dir, f, free-reserve)
+		switch {
+		case err == nil:
+			fmt.Println("ipa-job", id)
+			return 0
+		case errors.Is(err, errIPAFormat):
+			return 68
+		case errors.Is(err, errIPAPath):
+			return 69
+		case errors.Is(err, errIPASize), errors.Is(err, syscall.ENOSPC):
+			return 67
+		default:
+			var e syscall.Errno
+			errors.As(err, &e)
+			fmt.Printf("ipa-error type=%T errno=%d\n", err, e)
+			return 70
+		}
+	}
+	if mode == 2 || mode == 3 || mode == 5 {
+		orchardVideo = mode == 5
+		if mode == 5 {
+			if err := orchardGraphics(filepath.Join(orchardDir, "system/root")); err != nil {
+				orchardFailure(err)
+				return 1
+			}
+		}
+		if err := orchardServices(mode != 2, C.GoString(zone)); err != nil {
 			orchardFailure(err)
 			return 1
 		}

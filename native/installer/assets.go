@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//go:build !orchard_core
+
 package main
 
 import (
@@ -10,10 +12,13 @@ import (
 	"path/filepath"
 )
 
+const orchardHelpers = true
+
 // Use iDroid's separate arm64e helpers with the native cache. List the
 // files explicitly so an older build tree cannot embed the arm64 daemon.
 //
 //go:embed orchard-guest/usr/libexec/idroid-installd orchard-guest/usr/libexec/idroid-dns orchard-guest/Library
+//go:embed orchard-guest/usr/libexec/idroid-status-bar.dylib
 var phoneGuests embed.FS
 
 func orchardGuests(root string) error {
@@ -24,6 +29,7 @@ func orchardGuests(root string) error {
 	defer volume.Close()
 	for _, name := range []string{
 		"usr/libexec/idroid-installd",
+		"usr/libexec/idroid-status-bar.dylib",
 		"usr/libexec/idroid-dns",
 		"Library/Audio/Plug-Ins/HAL/iDroidAudio.driver/iDroidAudio",
 		"Library/Audio/Plug-Ins/HAL/iDroidAudio.driver/Info.plist",

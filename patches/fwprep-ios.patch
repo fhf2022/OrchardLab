@@ -106,28 +106,30 @@
  	vision := isVision(root)
  	appCryptex := watch || hasAppCryptex(root)
 -	wantStamp := launchdPruneStamp(root)
-+	wantStamp := orchardStamp(launchdPruneStamp(root))
++	wantStamp := orchardStamp(launchdPruneStamp(root), orchardHelpers)
  	current := stampErr == nil && string(stamp) == wantStamp
  	if origErr == nil {
  		if current {
-@@ -713,7 +713,11 @@
+@@ -713,7 +713,10 @@
  	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
  	// without them, whatever happens after this.
  	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch && !vision {
 -		ownJobs(root, lds)
 +		if orchardLean {
 +			orchardLeanJobs(lds)
-+		} else {
-+			ownJobs(root, lds)
 +		}
++		ownJobs(root, lds)
  	}
  
  	out, err := plist.Marshal(doc, plist.BinaryFormat)
-@@ -1005,7 +1009,10 @@
+@@ -1005,7 +1008,13 @@
  	services, _ := mdns["MachServices"].(map[string]any)
  	const service = "com.apple.dnssd.service"
  
 -	if _, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon")); daemonErr == nil {
++	if !orchardHelpers {
++		return false
++	}
 +	// An upgraded volume may still contain the previous arm64 build.
 +	// Use the original split jobs when the arm64e installer is present.
 +	_, splitErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-installd"))

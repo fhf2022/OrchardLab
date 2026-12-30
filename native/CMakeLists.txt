@@ -32,3 +32,23 @@ add_library(orchard_prepare SHARED installer/entry.cpp "${port}/ohos/installer/t
 target_compile_options(orchard_prepare PRIVATE -fvisibility=hidden -Wall -Wextra)
 target_link_options(orchard_prepare PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,-z,nodelete" "-Wl,-z,defs")
 target_link_libraries(orchard_prepare PRIVATE "${root}/out/go/build/fwprep.a" libz.so)
+
+# Keep Vulkan, the Metal translator, and driver callbacks out of the UI and
+# the Darwin processes. Run the same Honguo graphics host over Wire v3.
+option(ORCHARD_GPU "Build the optional iOS Metal to Vulkan process" OFF)
+if(ORCHARD_GPU)
+    set(gpu_dir "${root}/out/gpu")
+    set(host "${sources}/idroid/gpu/host")
+    add_library(reims_vgpu SHARED IMPORTED)
+    set_target_properties(reims_vgpu PROPERTIES IMPORTED_LOCATION "${gpu_dir}/libreims_vgpu.so")
+    add_library(orchard_graphics SHARED "${app}/macos/graphics_child.cpp" "${app}/macos/graphics_probe.cpp"
+        "${host}/gpu-host.cpp")
+    target_compile_definitions(orchard_graphics PRIVATE HONGUO_TEST_ROOT HONGUO_VGPU ORCHARD_PHONE)
+    target_compile_options(orchard_graphics PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -fvisibility=hidden)
+    target_link_options(orchard_graphics PRIVATE "-Wl,-z,defs")
+    target_include_directories(orchard_graphics PRIVATE "${port}" "${sources}/idroid/kernel" "${host}"
+        "${gpu_dir}/include")
+    target_link_libraries(orchard_graphics PRIVATE reims_vgpu libipc_capi.so libvulkan.so)
+    honguo_link_sockets(orchard_graphics)
+    target_compile_definitions(honguo_ikernel PRIVATE ORCHARD_HAS_GRAPHICS)
+endif()

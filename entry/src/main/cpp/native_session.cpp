@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "native_session.h"
+#include "video_link.h"
+#include "phone_status.h"
 #include "macos/session.h"
 #include "macos/panel.h"
 #include <atomic>
@@ -13,6 +15,8 @@
 #include <poll.h>
 #include <cstdio>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <pthread.h>
 #include <string>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -60,7 +64,14 @@ std::string nativeLayout()
 // UI cancellation is a flag. It never signals a stale PID or a guest PID.
 static std::atomic<bool> stopped{false};
 static std::atomic<int> active{0};
+static std::atomic<unsigned> bootEpoch{0};
 static std::atomic<uint32_t> phonePrograms{0};
+static std::atomic<uint32_t> phoneAppFault{0};
+
+uint32_t appFault()
+{
+    return active.load() == 1 ? phoneAppFault.load() : 0;
+}
 static constexpr char files[] = "/data/storage/el2/base/haps/entry/files";
 static constexpr char logPath[] = "/data/storage/el2/base/haps/entry/files/orchard-installer.log";
 
@@ -121,12 +132,23 @@ std::string sessionStatus()
     return phase;
 }
 
-static int prepare(int mode)
+static constexpr char ipaLog[] = "/data/storage/el2/base/haps/entry/files/orchard-ipa.log";
+
+struct ShareRequest {
+    static constexpr int capacity = 65536;
+    int action;
+    const char* argument;
+    char* reply;
+};
+
+static int prepare(int mode, int input = -1, const ShareRequest* share = nullptr)
 {
     const pid_t owner = getpid();
-    const char* output = mode >= 2 ? "/data/storage/el2/base/haps/entry/files/orchard-services.log" : logPath;
-    const int out = open(output, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    const char* output = mode == 4 ? ipaLog : mode >= 2 ? "/data/storage/el2/base/haps/entry/files/orchard-services.log" : logPath;
+    const int out = share ? open("/dev/null", O_WRONLY | O_CLOEXEC) :
+        open(output, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (out < 0) return 120;
+    const std::string zone = status::snapshot().zone;
     const auto child = fork();
     if (child == 0) {
         if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != owner) _exit(121);
@@ -135,9 +157,15 @@ static int prepare(int mode)
         // Do not load the Go runtime in the multithreaded ArkTS process.
         auto so = dlopen("liborchard_prepare.so", RTLD_NOW | RTLD_LOCAL);
         if (!so) _exit(123);
-        const auto entry = reinterpret_cast<int (*)(int)>(dlsym(so, "RunOrchardPrepare"));
+        if (share) {
+            using Transfer = int (*)(int, int, const char*, char*, int);
+            const auto transfer = reinterpret_cast<Transfer>(dlsym(so, "RunOrchardShare"));
+            if (!transfer) _exit(124);
+            _exit(transfer(share->action, input, share->argument, share->reply, ShareRequest::capacity));
+        }
+        const auto entry = reinterpret_cast<int (*)(int, int, const char*)>(dlsym(so, "RunOrchardPrepare"));
         if (!entry) _exit(124);
-        _exit(entry(mode));
+        _exit(entry(mode, input, zone.c_str()));
     }
     close(out);
     if (child < 0) return 125;
@@ -146,7 +174,8 @@ static int prepare(int mode)
         auto pid = waitpid(child, &status, WNOHANG);
         if (pid == child) return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
         if (pid == -1 && errno != EINTR) return 126;
-        if (stopped.load()) {
+        // Finish atomic publication or cleanup even if the guest exits.
+        if (!share && mode != 4 && stopped.load()) {
             kill(child, SIGKILL);
             while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
             return 127;
@@ -155,22 +184,297 @@ static int prepare(int mode)
     }
 }
 
+
+std::string shareFiles(int action, int fd, const std::string& argument)
+{
+    static std::atomic_flag transferring = ATOMIC_FLAG_INIT;
+    if (active.load() != 1 || stopped.load()) return "offline";
+    if (transferring.test_and_set()) return "busy";
+    struct Release { std::atomic_flag& flag; ~Release() { flag.clear(); } } release{transferring};
+    constexpr int size = ShareRequest::capacity;
+    auto* data = static_cast<char*>(mmap(nullptr, size, PROT_READ | PROT_WRITE,
+        MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+    if (data == MAP_FAILED) return "error";
+    const ShareRequest request{action, argument.c_str(), data};
+    const int result = prepare(6, fd, &request);
+    const auto bytes = strnlen(data, size);
+    std::string answer = result || !bytes || bytes >= size ? "error" : std::string(data, bytes);
+    munmap(data, size);
+    return answer;
+}
+
+// A FIFO may lose its reader between open and write. Block SIGPIPE on
+// this worker alone and consume only a new signal caused by our write.
+static bool sendGuestByte(int dir, const char* name, char byte)
+{
+    const int fd = openat(dir, name, O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st{};
+    sigset_t block{}, old{}, pending{};
+    sigemptyset(&block);
+    sigaddset(&block, SIGPIPE);
+    bool sent = false;
+    if (fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode) && st.st_uid == getuid() &&
+        st.st_nlink == 1 && pthread_sigmask(SIG_BLOCK, &block, &old) == 0) {
+        const bool existed = sigpending(&pending) != 0 || sigismember(&pending, SIGPIPE);
+        ssize_t n;
+        do { n = write(fd, &byte, 1); } while (n < 0 && errno == EINTR);
+        if (n < 0 && errno == EPIPE && !existed) {
+            timespec zero{};
+            while (sigtimedwait(&block, nullptr, &zero) < 0 && errno == EINTR) {}
+        }
+        sent = n == 1;
+        pthread_sigmask(SIG_SETMASK, &old, nullptr);
+    }
+    close(fd);
+    return sent;
+}
+
+// Same quick-action and three-byte report as iDroid's NetworkCheck.java.
+// The guest checks en0, getaddrinfo and HTTPS. Nothing is fetched by ArkTS.
+static std::string guestNetwork()
+{
+    static std::atomic_flag checking = ATOMIC_FLAG_INIT;
+    if (checking.test_and_set()) return "busy";
+    struct Release { ~Release() { checking.clear(); } } release;
+    const auto epoch = bootEpoch.load();
+    auto running = [epoch] { return active.load() == 1 && !stopped.load() && epoch == bootEpoch.load(); };
+    if (!running()) return "offline";
+    constexpr char target[] = "network-check.report";
+    const int dir = open("/data/storage/el2/base/haps/entry/files/orchard-runtime/24B156/system",
+        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir < 0) return "volume";
+    struct CloseFd { int fd; ~CloseFd() { close(fd); } } closeDir{dir};
+    struct stat st{};
+    if (!fstatat(dir, target, &st, AT_SYMLINK_NOFOLLOW)) {
+        if (!S_ISREG(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 0077) ||
+            st.st_nlink != 1 || st.st_size > 3 || unlinkat(dir, target, 0)) return "report";
+    }
+    const int fd = openat(dir, target, O_RDONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return "report";
+    CloseFd closeReport{fd};
+    struct RemoveReport {
+        int dir, fd;
+        const char* name;
+        ~RemoveReport() {
+            struct stat now{}, mine{};
+            if (!fstat(fd, &mine) && !fstatat(dir, name, &now, AT_SYMLINK_NOFOLLOW) &&
+                now.st_dev == mine.st_dev && now.st_ino == mine.st_ino) unlinkat(dir, name, 0);
+        }
+    } remove{dir, fd, target};
+    if (!running() || !sendGuestByte(dir, "quick-actions.fifo", 'D')) return "offline";
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(22);
+    char codes[3]{};
+    size_t size = 0;
+    while (std::chrono::steady_clock::now() < until) {
+        if (!running()) return "offline";
+        const ssize_t n = read(fd, codes + size, sizeof codes - size);
+        if (n < 0 && errno != EINTR) return "report";
+        if (n > 0) size += size_t(n);
+        if (size == 3 || (size == 2 && (codes[1] == '-' || codes[1] == 'T')) ||
+            (size == 1 && codes[0] == 'B')) break;
+        usleep(150000);
+    }
+    if (size == 1 && codes[0] == 'B') return "busy";
+    for (size_t i = 0; i < size; ++i)
+        if (!codes[i] || !strchr(i == 0 ? "+-" : i == 1 ? "+-DT" : "+HTS-", codes[i])) return "report";
+    if (!size) return "timeout";
+    return "net=" + std::string(codes, size);
+}
+
+
+// The phone only stages a Payload. All changes to application containers and
+// the final receipt belong to iDroid's installer inside the running system.
+static std::atomic_flag staging = ATOMIC_FLAG_INIT;
+static std::atomic_uint submittedIpas{0};
+static constexpr char inbox[] = "/data/storage/el2/base/haps/entry/files/orchard-runtime/24B156/"
+    "system/root/private/var/mobile/Media/iDroidInbox";
+std::string ipaStatus()
+{
+    if (staging.test()) return "staging";
+    const auto log = tail(ipaLog);
+    const auto mark = log.rfind("ipa-job ");
+    if (mark == std::string::npos) return {};
+    auto id = log.substr(mark + 8);
+    if (id.size() != 57 || id.back() != '\n') return {};
+    id.pop_back();
+    if (id.find_first_not_of("0123456789abcdef-") != std::string::npos) return {};
+    auto receipt = tail((std::string(inbox) + "/.results/" + id).c_str());
+    const auto pos = receipt.find('\n');
+    if (pos == std::string::npos) return "queued";
+    const auto phase = receipt.substr(0, pos);
+    for (const auto* state : {"checking", "moving", "registering", "restoring", "recovery", "waiting",
+                              "installed", "invalid", "restored", "failed"}) {
+        if (phase == state) return phase;
+    }
+    return "queued";
+}
+
+std::string importIpa(int fd)
+{
+    if (fd < 0 || active.load() != 1 || stopped.load()) return "offline";
+    const auto previous = ipaStatus();
+    if (!previous.empty() && previous != "installed" && previous != "invalid" &&
+        previous != "restored" && previous != "failed") return "busy";
+    if (staging.test_and_set()) return "busy";
+    struct Release { ~Release() { staging.clear(); } } release;
+    const auto epoch = bootEpoch.load();
+    const int result = prepare(4, fd);
+    switch (result) {
+        case 0: break;
+        case 64: return "helpers";
+        case 65: return "input";
+        case 67: return "space";
+        case 68: return "invalid";
+        case 69: return "unsafe";
+        default: return "error";
+    }
+    submittedIpas.fetch_add(1, std::memory_order_release);
+    // No blocking open if the guest exited during extraction. On its next
+    // start the installer scans all queued requests before polling its FIFO.
+    if (active.load() == 1 && !stopped.load() && epoch == bootEpoch.load()) {
+        const int dir = open("/data/storage/el2/base/haps/entry/files/orchard-runtime/24B156/system",
+            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (dir >= 0) {
+            const bool sent = sendGuestByte(dir, "ipa-wake.fifo", '1');
+            close(dir);
+            if (sent) return "submitted";
+        }
+    }
+    return "queued";
+}
+
+// Match Honguo's graphics handshake. Keep the Vulkan loader and the Rust
+// runtime in a separate process for the lifetime of the guest. In particular
+// the ArkTS process must not become the Vulkan device owner before fork().
+bool graphicsAvailable()
+{
+    using Query = bool (*)();
+    static void *lib = dlopen("libhonguo_ikernel.so", RTLD_NOW | RTLD_LOCAL);
+    static auto has = lib ? reinterpret_cast<Query>(dlsym(lib, "OrchardHasGraphics")) : nullptr;
+    return has && has();
+}
+
+class GraphicsHost {
+    pid_t child = -1;
+    int control = -1;
+public:
+    GraphicsHost() = default;
+    GraphicsHost(const GraphicsHost &) = delete;
+    GraphicsHost &operator=(const GraphicsHost &) = delete;
+    int fd() const { return control; }
+    ~GraphicsHost()
+    {
+        // Closing the owner fd tells Honguo to drain driver work and exit.
+        if (control >= 0) close(control);
+        if (child <= 0) return;
+        for (int i = 0; i < 400; ++i) {
+            int status;
+            const auto rc = waitpid(child, &status, WNOHANG);
+            if (rc == child || (rc < 0 && errno != EINTR)) return;
+            usleep(10000);
+        }
+        int status;
+        if (waitpid(child, &status, WNOHANG) == 0) {
+            kill(child, SIGKILL);
+            while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+        }
+    }
+
+    std::string openDevice()
+    {
+        if (!graphicsAvailable()) return "此构建未包含 GPU 组件";
+        int pair[2];
+        if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return "GPU 通道不可用";
+        control = pair[0];
+        char name[] = "honguoSession";
+        char dir[] = "/data/storage/el2/base/haps/entry/files";
+        NativeChildProcess_Fd link{name, pair[1], nullptr};
+        NativeChildProcess_Args args{dir, {&link}};
+        NativeChildProcess_Options opts{NCP_ISOLATION_MODE_NORMAL, 0};
+        int32_t pid = -1;
+        const auto rc = OH_Ability_StartNativeChildProcess("liborchard_graphics.so:RunOrchardGraphics",
+            args, opts, &pid);
+        if (rc == NCP_ERR_MULTI_PROCESS_DISABLED) {
+            const auto owner = getpid();
+            child = fork();
+            if (!child) {
+                close(control);
+                if (prctl(PR_SET_PDEATHSIG, SIGKILL) || owner != getppid()) _exit(121);
+                auto so = dlopen("liborchard_graphics.so", RTLD_NOW | RTLD_LOCAL);
+                auto entry = so ? reinterpret_cast<EntryPoint>(dlsym(so, "RunOrchardGraphics")) : nullptr;
+                if (!entry) _exit(122);
+                entry(args);
+                _exit(123);
+            }
+            pid = child;
+        }
+        close(pair[1]);
+        if (pid <= 0 || (rc != 0 && child <= 0)) return "GPU 进程未启动 " + std::to_string(rc);
+        GraphicsRequest request{};
+        request.mode = Mode::IOS;
+        snprintf(request.dir, sizeof request.dir, "%s", files);
+        if (send(control, &request, sizeof request, MSG_NOSIGNAL) != sizeof request) return "GPU 进程未连接";
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (std::chrono::steady_clock::now() < deadline && !stopped.load()) {
+            pollfd response{control, POLLIN, 0};
+            int state = poll(&response, 1, 150);
+            if (state < 0 && errno == EINTR) continue;
+            if (!state) continue;
+            Report report{};
+            if (state < 0 || !(response.revents & POLLIN) ||
+                recv(control, &report, sizeof report, MSG_TRUNC) != sizeof report) {
+                int status;
+                if (child > 0 && waitpid(child, &status, WNOHANG) == child) {
+                    child = -1;
+                    return "GPU 进程退出 " + std::to_string(WIFEXITED(status) ?
+                        WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1);
+                }
+                return "GPU 通道提前关闭";
+            }
+            report.output[sizeof report.output - 1] = 0;
+            report.phase[sizeof report.phase - 1] = 0;
+            report.diagnostic[sizeof report.diagnostic - 1] = 0;
+            const int log = open("/data/storage/el2/base/haps/entry/files/orchard-gpu.log",
+                O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+            if (log >= 0) {
+                dprintf(log, "pid=%d stage=%d phase=%s error=%d\n%s\n%s\n", report.pid,
+                    int(report.stage), report.phase, report.error, report.output, report.diagnostic);
+                close(log);
+            }
+            if (!report.error && report.stage == Stage::Running && !strcmp(report.phase, "gpu-ready")) return {};
+            return "GPU 初始化失败 " + std::to_string(report.error) + " · " + report.phase;
+        }
+        return "GPU 初始化超时";
+    }
+};
+
 std::string runPhone(int action)
 {
-    const bool lean = action == 4;
+    if (action == 5) return guestNetwork();
+    const bool graphics = action == 6;
+    const bool lean = action == 4 || graphics;
     if (lean) action = 1;
     int expected = 0;
     if (!active.compare_exchange_strong(expected, action)) return "busy";
+    bootEpoch.fetch_add(1);
     stopped.store(false);
     phonePrograms.store(0);
+    phoneAppFault.store(0);
     struct Reset { ~Reset() { active.store(0); } } reset;
     if (action == 1) {
         if (!access((std::string(files) + "/orchard-runtime/24B156/system/root/.system-volume").c_str(), R_OK)) {
-            const int result = prepare(lean ? 3 : 2);
+            const int result = prepare(graphics ? 5 : lean ? 3 : 2);
             if (stopped.load()) return "stopped";
             if (result) return "services exit=" + std::to_string(result);
         }
-        auto note = nativeTrial(2, nullptr, lean);
+        GraphicsHost host;
+        if (graphics) {
+            const auto problem = host.openDevice();
+            if (stopped.load()) return "stopped";
+            if (!problem.empty()) return problem + "，可使用精简启动";
+        }
+        auto note = nativeTrial(2, nullptr, lean, host.fd());
         return stopped.load() ? "stopped" : "boot " + note;
     }
     int result = prepare(action == 3 ? 1 : 0);
@@ -188,7 +492,7 @@ std::string runPhone(int action)
     return "installer exit=" + std::to_string(result) + " " + sessionStatus();
 }
 
-std::string nativeTrial(int mode, bool* success, bool lean)
+std::string nativeTrial(int mode, bool* success, bool lean, int graphics)
 {
     const bool phone = mode != 0, boot = mode >= 2;
     static auto handle = dlopen("libhonguo_ikernel.so", RTLD_NOW | RTLD_LOCAL);
@@ -209,6 +513,7 @@ std::string nativeTrial(int mode, bool* success, bool lean)
         pid = fork();
         if (!pid) {
             close(sockets[0]);
+            if (graphics >= 0) close(graphics);
             prctl(PR_SET_PDEATHSIG, SIGKILL);
             if (owner != getppid()) _exit(125);
             entry(args);
@@ -233,19 +538,64 @@ std::string nativeTrial(int mode, bool* success, bool lean)
     }
     Request request{mode == 3 ? Mode::Format : boot ? Mode::IOS : Mode::Fixture, 0, 0};
     request.leanServices = lean ? 1 : 0;
+    request.phoneGraphics = graphics >= 0 ? 1 : 0;
+    const std::string phoneHome = std::string(files) + "/orchard-runtime/24B156/system";
+    const std::string gaugePath = phoneHome + "/battery.sock";
+    status::GaugeLink gauge;
+    if (mode == 2 && status::snapshot().gauge.valid() &&
+        !access((phoneHome + "/root/.system-volume").c_str(), R_OK)) request.phoneBattery = 1;
+    orchard::video::Link video;
+    if (mode == 2 && lean && request.phoneGraphics &&
+        video.start(phoneHome))
+        request.phoneVideo = 1;
     Report report{};
     bool done = false;
     using Clock = std::chrono::steady_clock;
     const auto deadline = mode == 2 ? Clock::time_point::max() : Clock::now() + std::chrono::seconds(boot ? 120 : 10);
     if (send(sockets[0], &request, sizeof request, MSG_NOSIGNAL) == sizeof request) {
+        // Only the session owner writes the control socket. Inspect the
+        // existing receipt on boot and while a job is in progress. A stale
+        // queue must not boost services indefinitely.
+        unsigned seen = submittedIpas.load(std::memory_order_acquire);
+        auto checkAt = Clock::now();
+        auto stopAt = checkAt + std::chrono::minutes(5);
+        PhoneWork sent = PhoneWork::Idle;
+        auto nextReading = Clock::now();
         while (!done && !(boot && stopped.load()) && Clock::now() < deadline) {
+            if (request.phoneBattery && Clock::now() >= nextReading) {
+                gauge.update(gaugePath.c_str());
+                nextReading = Clock::now() + std::chrono::milliseconds(200);
+            }
+            if (lean && mode == 2) {
+                const auto now = Clock::now();
+                const auto submitted = submittedIpas.load(std::memory_order_acquire);
+                if (seen != submitted) {
+                    seen = submitted;
+                    checkAt = now;
+                    stopAt = now + std::chrono::minutes(5);
+                }
+                if (now >= checkAt) {
+                    const auto state = ipaStatus();
+                    const bool pending = now < stopAt && (state == "staging" || state == "queued" ||
+                        state == "checking" || state == "moving" || state == "registering" ||
+                        state == "restoring" || state == "waiting");
+                    const auto work = pending ? PhoneWork::Installing : PhoneWork::Idle;
+                    if (work != sent && send(sockets[0], &work, sizeof work,
+                            MSG_DONTWAIT | MSG_NOSIGNAL) == sizeof work) sent = work;
+                    checkAt = pending || work != sent ? now + std::chrono::milliseconds(800)
+                                                     : Clock::time_point::max();
+                }
+            }
             pollfd wait{sockets[0], POLLIN, 0};
             const auto ready = poll(&wait, 1, 200);
             if (ready < 0 && errno == EINTR) continue;
             if (!ready) continue;
             if (ready < 0 || !(wait.revents & POLLIN) ||
                 recv(sockets[0], &report, sizeof report, MSG_TRUNC) != sizeof report) break;
-            if (mode == 2) phonePrograms.store(report.phonePrograms);
+            if (mode == 2) {
+                phonePrograms.store(report.phonePrograms);
+                phoneAppFault.store(report.phoneAppFault);
+            }
             done = report.stage == Stage::Failed || report.stage == Stage::Exited;
         }
     }

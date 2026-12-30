@@ -16,7 +16,11 @@ try {
         if (!$zip.GetEntry($required).Length) { throw "Missing $required" }
     }
     if ($zip.Entries.FullName -match '(\.(apk|dex|ipa|ipsw|dmg|aea|p12|p7b)$)|(^|/)(rootfs/|dyld_shared_cache_[^/]*$|dyld$|launchd$)') { throw 'Unexpected payload' }
-    foreach ($name in @('liborchard.so','libikernel.so','libhonguo_ikernel.so','liborchard_prepare.so')) {
+    $libs=@('liborchard.so','libikernel.so','libhonguo_ikernel.so','liborchard_prepare.so')
+    if ($zip.GetEntry('libs/arm64-v8a/libreims_vgpu.so') -or $zip.GetEntry('libs/arm64-v8a/liborchard_graphics.so')) {
+        $libs += @('libreims_vgpu.so','liborchard_graphics.so')
+    }
+    foreach ($name in $libs) {
         $item = $zip.GetEntry("libs/arm64-v8a/$name")
         if (!$item.Length) { throw "Missing $name" }
         $proc = [Diagnostics.Process]::new()
@@ -35,7 +39,7 @@ try {
             $proc.WaitForExit()
             $elf = $result.GetAwaiter().GetResult()
             if ($proc.ExitCode -or $elf -notmatch 'Machine:\s+AArch64' -or $elf -notmatch 'Type:\s+DYN' -or
-                $elf -match 'TEXTREL|libandroid\.so|liblog\.so|libart\.so') { throw "ELF check failed: $name" }
+                $elf -cmatch '\bTEXTREL\b' -or $elf -match 'libandroid\.so|liblog\.so|libart\.so') { throw "ELF check failed: $name" }
             $segments = [regex]::Matches($elf, '(?im)^\s*LOAD(?:\s+0x[0-9a-f]+){5}\s+([RWE ]+)\s+0x')
             if (!$segments.Count -or $elf -notmatch '(?m)^\s*GNU_STACK\s+.*\sRW\s+0x') {
                 throw "Missing program headers or non-executable stack: $name"
@@ -43,6 +47,10 @@ try {
             foreach ($segment in $segments) {
                 $flags = $segment.Groups[1].Value
                 if ($flags.Contains('W') -and $flags.Contains('E')) { throw "Writable executable segment: $name" }
+            }
+            if ($name -eq 'liborchard_graphics.so' -and ($elf -notmatch 'GLOBAL\s+DEFAULT\s+\d+\s+RunOrchardGraphics\b' -or
+                $elf -notmatch 'NEEDED.*libreims_vgpu\.so' -or $elf -notmatch 'NEEDED.*libvulkan\.so')) {
+                throw 'Invalid graphics process library'
             }
             if ($name -eq 'libikernel.so') {
                 $code = [regex]::Match($elf,'(?m)\.orchard_program\s+PROGBITS\s+([0-9a-f]+)\s+[0-9a-f]+\s+0*4000\s+00\s+AX\s')
@@ -55,8 +63,10 @@ try {
                     if ($elf -notmatch "GLOBAL\s+DEFAULT\s+\d+\s+$symbol\b") { throw "Missing export: $symbol" }
                 }
             }
-            if ($name -eq 'liborchard_prepare.so' -and $elf -notmatch 'GLOBAL\s+DEFAULT\s+\d+\s+RunOrchardPrepare\b') {
-                throw 'Missing installer entry'
+            if ($name -eq 'liborchard_prepare.so') {
+                foreach ($symbol in @('RunOrchardPrepare', 'RunOrchardShare')) {
+                    if ($elf -notmatch "GLOBAL\s+DEFAULT\s+\d+\s+$symbol\b") { throw "Missing $symbol" }
+                }
             }
             if ($name -eq 'libhonguo_ikernel.so') {
                 foreach ($symbol in @('RunHonguoSession','RunOrchardPhone')) {

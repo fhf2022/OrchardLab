@@ -7,13 +7,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 func orchardLeanJobs(jobs map[string]any) {
 	omitted := orchardFilter(jobs, launchdCoreKeepLabels, launchdEagerLabels, jobProgram)
-	// iDroid's arm64e installer also relays the SpringBoard startup notification.
-	jobs[installerJobKey] = installerJob()
-	fmt.Printf("jobs omitted=%d kept=%d\n", omitted, len(jobs))
+	// The same upstream ownJobs pass adds the installer and DNS pair in both modes.
+	fmt.Printf("jobs omitted=%d native=%d\n", omitted, len(jobs))
 }
 
 // The native loader needs the original arm64e cache. Reuse fwprep's CPU
@@ -32,9 +34,9 @@ func orchardDisplay(root string) error {
 	if err != nil || hex.EncodeToString(uuid[:]) != phoneCacheUUID {
 		return errors.New("wrong display cache")
 	}
-	// This is a single-purpose, CPU-only fwprep process. Every client of
-	// the phone cache uses all three overlays. Preserve the original groups
-	// and keep each under apply_cache_words' 64-word limit.
+	// The original subcaches are reused for both renderers. Keep only
+	// the two software compositor entry points in the CPU group. The
+	// phone's snapshot, icon and layout fixes also apply to Metal.
 	original := codePatches
 	defer func() { codePatches = original }()
 	codePatches = append([]codePatch(nil), original...)
@@ -42,11 +44,14 @@ func orchardDisplay(root string) error {
 	counts := make(map[string]int)
 	for i := range codePatches {
 		p := &codePatches[i]
+		softwareCompositor := false
 		switch p.addr {
 		case 0x184301BB4: // AccelServer::renderer
+			softwareCompositor = true
 			p.cpuSubcache = ".01"
 			p.sum = "b5b2271f7ac63bb3e8bda7bd86321f8f47e1f11565615786cc0eff39933d40fb"
 		case 0x1846BA540: // CAMetalContextCreate
+			softwareCompositor = true
 			p.cpuSubcache = ".01"
 			p.sum = "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4"
 		case 0x1843D6800, 0x18434F8C4, 0x1843DA054:
@@ -65,13 +70,10 @@ func orchardDisplay(root string) error {
 			p.cpuSubcache = ".03"
 		case 0x1A88B49DC: // FrontBoard snapshots
 			p.cpuSubcache = ".11"
-			p.cpuApp = true
 		case 0x1C5B15168, layeredIconPC: // App Library and layered icons
 			p.cpuSubcache = ".17"
-			p.cpuApp = true
 		case 0x227045778, 0x2270457B8, fullScreenPC: // SpringBoard
 			p.cpuSubcache = ".36"
-			p.cpuApp = true
 		case 0x19692D6E4: // AVIOKit
 			p.cpuSubcache = ".05"
 		case 0x1B0929CE8: // CMCapture
@@ -84,7 +86,7 @@ func orchardDisplay(root string) error {
 			}
 			continue
 		}
-		p.always = !p.cpuApp
+		p.always = !softwareCompositor && !p.cpuApp
 		count++
 	}
 	if count != 28 {
@@ -96,7 +98,7 @@ func orchardDisplay(root string) error {
 		}
 		key := overlayFile(p)
 		counts[key] += len(p.words)
-		if counts[key] > 64 {
+		if counts[key] > 128 { // paired with apply_cache_words in kernel/loader.cpp
 			return fmt.Errorf("too many %s overlay words", key)
 		}
 	}
@@ -107,7 +109,40 @@ func orchardDisplay(root string) error {
 	return nil
 }
 
-func orchardServices(lean bool) error {
+// As in iDroid GuestFiles.timeZone, use the guest's own timezone files.
+// Honguo represents a symlink with a zero-byte file and a link attribute.
+// Replace just the existing link attribute. Never remove a user file.
+func phoneTimeZone(root, zone string) {
+	if !phoneZoneName(zone) || !programExists(root, "/usr/share/zoneinfo.default/"+zone) {
+		fmt.Println("step timezone unavailable")
+		return
+	}
+	name := filepath.Join(root, "private/var/db/timezone/localtime")
+	target := "/var/db/timezone/zoneinfo/" + zone
+	old, err := getLink(name)
+	if err != nil || !(strings.HasPrefix(old, "/usr/share/zoneinfo/") ||
+		strings.HasPrefix(old, "/var/db/timezone/zoneinfo/")) {
+		fmt.Println("step timezone preserved")
+		return
+	}
+	if old != target {
+		f, err := os.OpenFile(name, os.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+		if err != nil {
+			fmt.Println("step timezone open failed")
+			return
+		}
+		defer f.Close()
+		stat, err := f.Stat()
+		if err != nil || !stat.Mode().IsRegular() || stat.Size() != 0 ||
+			unix.Fsetxattr(int(f.Fd()), linkAttr, []byte(target), unix.XATTR_REPLACE) != nil {
+			fmt.Println("step timezone link unchanged")
+			return
+		}
+	}
+	fmt.Println("step timezone synchronized")
+}
+
+func orchardServices(lean bool, zone string) error {
 	root := filepath.Join(orchardDir, "system", "root")
 	if err := orchardCheck(root); err != nil {
 		return err
@@ -115,6 +150,7 @@ func orchardServices(lean bool) error {
 	if err := orchardGuests(root); err != nil {
 		return err
 	}
+	phoneTimeZone(root, zone)
 	if err := orchardBootPreferences(root); err != nil {
 		return err
 	}
@@ -126,13 +162,13 @@ func orchardServices(lean bool) error {
 		return errors.New("original launchd cache missing")
 	}
 	orchardLean = lean
-	fmt.Printf("step services lean=%t\n", lean)
+	fmt.Printf("step services lean=%t helpers=%t\n", lean, orchardHelpers)
 	if err := pruneLaunchdCache(root); err != nil {
 		return err
 	}
 	jobs, ok := binaryLaunchdJobs(filepath.Join(dir, "launchd.plist"))
-	if !ok || !hasNativeJobs(jobs) || jobs[daemonJobKey] != nil || jobs[installerJobKey] == nil ||
-		(jobs[dnsJobKey] != nil) == lean {
+	if !ok || !hasNativeJobs(jobs) || jobs[daemonJobKey] != nil ||
+		(jobs[installerJobKey] != nil) != orchardHelpers || (jobs[dnsJobKey] != nil) != orchardHelpers {
 		return errors.New("invalid phone services")
 	}
 	// As in iDroid's HomeReady.forget, a prior session is never evidence

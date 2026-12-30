@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 {
-    global: RunHonguoSession; RunOrchardPhone;
+    global: RunHonguoSession; RunOrchardPhone; OrchardHasGraphics;
     local: *;
 };

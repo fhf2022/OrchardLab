@@ -11,9 +11,11 @@
 #include <unistd.h>
 #include <chrono>
 #include <memory>
+#include <fcntl.h>
 #include <string>
 
 #include "native_session.h"
+#include "phone_status.h"
 #include "macos/panel.h"
 
 namespace {
@@ -24,13 +26,16 @@ std::unique_ptr<GuestFrame> latest;
 struct Job {
     napi_async_work work{};
     napi_deferred deferred{};
-    enum class Kind { Check, Sum, Hello, Session } kind = Kind::Check;
+    enum class Kind { Check, Sum, Hello, Session, Ipa, Share } kind = Kind::Check;
+    int fd = -1;
+    ~Job() { if (fd >= 0) close(fd); }
     int action = 0;
     char guestName[17]{};
     std::unique_ptr<GuestFrame> frame;
     char operands[2][5]{};
     int result = -2;
     std::string output;
+    std::string shareArgument;
     void add(const std::string& line) {
         OH_LOG_Print(LOG_APP, LOG_INFO, 0x3100, "OrchardLab", "%{public}s", line.c_str());
         output += line + "\n";
@@ -58,6 +63,14 @@ void inspectLocal(Job& job)
 void execute(napi_env, void* opaque)
 {
     auto& job = *static_cast<Job*>(opaque);
+    if (job.kind == Job::Kind::Share) {
+        job.output = orchard::shareFiles(job.action, job.fd, job.shareArgument);
+        return;
+    }
+    if (job.kind == Job::Kind::Ipa) {
+        job.output = orchard::importIpa(job.fd);
+        return;
+    }
     if (job.kind == Job::Kind::Session) {
         job.output = orchard::runPhone(job.action);
         OH_LOG_Print(LOG_APP, LOG_INFO, 0x3100, "OrchardLab", "session|%{public}d|%{public}s", job.action, job.output.c_str());
@@ -140,7 +153,8 @@ void finish(napi_env env, napi_status status, void* opaque)
 {
     std::unique_ptr<Job> job(static_cast<Job*>(opaque));
     napi_value result{};
-    if (job->kind == Job::Kind::Hello || job->kind == Job::Kind::Session) {
+    if (job->kind == Job::Kind::Hello || job->kind == Job::Kind::Session ||
+        job->kind == Job::Kind::Ipa || job->kind == Job::Kind::Share) {
         if (status != napi_ok) job->output.clear();
         napi_create_string_utf8(env, job->output.c_str(), job->output.size(), &result);
     } else if (job->kind == Job::Kind::Sum) {
@@ -182,7 +196,7 @@ napi_value session(napi_env env, napi_callback_info info)
     napi_value value{};
     size_t argc = 1;
     if (napi_get_cb_info(env, info, &argc, &value, nullptr, nullptr) != napi_ok || argc != 1 ||
-        napi_get_value_int32(env, value, &job->action) != napi_ok || job->action < 1 || job->action > 4) {
+        napi_get_value_int32(env, value, &job->action) != napi_ok || job->action < 1 || job->action > 6) {
         napi_throw_type_error(env, nullptr, "Unknown phone action");
         return nullptr;
     }
@@ -190,11 +204,91 @@ napi_value session(napi_env env, napi_callback_info info)
     return queueJob(env, std::move(job));
 }
 
+napi_value importIpa(napi_env env, napi_callback_info info)
+{
+    auto job = std::make_unique<Job>();
+    size_t count = 1;
+    int32_t source = -1;
+    napi_value value{};
+    if (napi_get_cb_info(env, info, &count, &value, nullptr, nullptr) != napi_ok || count != 1 ||
+        napi_get_value_int32(env, value, &source) != napi_ok || source < 0 ||
+        (job->fd = fcntl(source, F_DUPFD_CLOEXEC, 3)) < 0) {
+        napi_throw_type_error(env, nullptr, "No IPA file selected");
+        return nullptr;
+    }
+    job->kind = Job::Kind::Ipa;
+    return queueJob(env, std::move(job));
+}
+
+napi_value shareFiles(napi_env env, napi_callback_info info)
+{
+    auto job = std::make_unique<Job>();
+    napi_value args[3]{};
+    size_t count = 3, length = 0;
+    int32_t action = -1, source = -1;
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 3 ||
+        napi_get_value_int32(env, args[0], &action) != napi_ok || action < 0 || action > 6 ||
+        napi_get_value_int32(env, args[1], &source) != napi_ok ||
+        napi_get_value_string_utf8(env, args[2], nullptr, 0, &length) != napi_ok || length > 16384 + 256) {
+        napi_throw_type_error(env, nullptr, "Invalid file request");
+        return nullptr;
+    }
+    job->shareArgument.resize(length + 1);
+    size_t written = 0;
+    if (napi_get_value_string_utf8(env, args[2], job->shareArgument.data(), length + 1, &written) != napi_ok ||
+        written != length || memchr(job->shareArgument.data(), 0, length) != nullptr ||
+        ((action == 1 || action == 2) && (source < 0 || (job->fd = fcntl(source, F_DUPFD_CLOEXEC, 3)) < 0))) {
+        napi_throw_type_error(env, nullptr, "Invalid document or name");
+        return nullptr;
+    }
+    job->shareArgument.resize(written);
+    job->kind = Job::Kind::Share;
+    job->action = action;
+    return queueJob(env, std::move(job));
+}
+
+napi_value graphicsAvailable(napi_env env, napi_callback_info)
+{
+    napi_value value{};
+    napi_get_boolean(env, orchard::graphicsAvailable(), &value);
+    return value;
+}
+
+napi_value ipaStatus(napi_env env, napi_callback_info)
+{
+    napi_value value{};
+    const auto text = orchard::ipaStatus();
+    napi_create_string_utf8(env, text.data(), text.size(), &value);
+    return value;
+}
+
+napi_value phoneStatus(napi_env env, napi_callback_info info)
+{
+    napi_value a[8]{}, result{};
+    size_t count = 8, length = 0;
+    char zone[128]{};
+    orchard::status::Battery gauge;
+    int32_t* fields[] = {&gauge.percent, &gauge.state, &gauge.plugged, &gauge.present,
+                         &gauge.temperature, &gauge.millivolts, &gauge.milliamps};
+    if (napi_get_cb_info(env, info, &count, a, nullptr, nullptr) != napi_ok || count != 8 ||
+        napi_get_value_string_utf8(env, a[0], nullptr, 0, &length) != napi_ok || length >= sizeof(zone) ||
+        napi_get_value_string_utf8(env, a[0], zone, sizeof(zone), &length) != napi_ok ||
+        strlen(zone) != length) return nullptr;
+    for (unsigned i = 0; i < 7; ++i)
+        if (napi_get_value_int32(env, a[i+1], fields[i]) != napi_ok) return nullptr;
+    orchard::status::publish(zone, gauge);
+    napi_get_undefined(env, &result);
+    return result;
+}
+
 napi_value panelState(napi_env env, napi_callback_info)
 {
     napi_value obj{};
     napi_create_object(env, &obj);
     honguo::panel::status(env, obj);
+    napi_value fault{};
+    napi_create_uint32(env, orchard::appFault(), &fault);
+    napi_set_named_property(env, obj, "appFault", fault);
     return obj;
 }
 
@@ -285,11 +379,16 @@ napi_value release(napi_env env, napi_callback_info info)
 napi_value init(napi_env env, napi_value exports)
 {
     napi_property_descriptor methods[] = {
+        {"phoneStatus", nullptr, phoneStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"panelState", nullptr, panelState, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"panelSurface", nullptr, honguo::panel::surface, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"panelEvent", nullptr, honguo::panel::event, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"panelForeground", nullptr, honguo::panel::foreground, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"session", nullptr, session, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"importIpa", nullptr, importIpa, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"graphicsAvailable", nullptr, graphicsAvailable, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"shareFiles", nullptr, shareFiles, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"ipaStatus", nullptr, ipaStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"sessionStatus", nullptr, sessionStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"stop", nullptr, stop, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"run", nullptr, run, nullptr, nullptr, nullptr, napi_default, nullptr},

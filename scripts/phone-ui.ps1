@@ -17,7 +17,7 @@ function Get-OrchardWindow {
   }
   return @{Win=$wid;Process=$orchard.Matches[0].Groups[1].Value}
 }
-function Get-OrchardPoint($wid, [string]$Id) {
+function Get-OrchardBounds($wid, [string]$Id) {
   $inspector=Invoke-Phone @('shell',"hidumper -s WindowManagerService -a '-w $wid -inspector'")
   if (!$Id) { throw 'Missing control identifier' }
   $pattern = '^\s*compid: ' + [regex]::Escape($Id) + '\s*$'
@@ -29,5 +29,9 @@ function Get-OrchardPoint($wid, [string]$Id) {
   $rect=@{}
   foreach($l in $info) { if($l -match '^\s*(top|left|width|height):\s*([0-9.]+)'){$rect[$Matches[1]]=[double]$Matches[2]} }
   if($rect.Count -ne 4 -or !$rect.width -or !$rect.height){throw 'No bounds'}
+  return $rect
+}
+function Get-OrchardPoint($wid, [string]$Id) {
+  $rect=Get-OrchardBounds $wid $Id
   return "$([int]($rect.left+$rect.width/2)) $([int]($rect.top+$rect.height/2))"
 }

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import orchard from 'liborchard.so';
+import { SharePanel } from './SharePanel';
+import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { deviceInfo, systemDateTime } from '@kit.BasicServicesKit';
+import batteryInfo from '@ohos.batteryInfo';
 
 const runtimeKeys: string[] = ['runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree', 'dyld', 'launchd', 'linkdeps', 'chained', 'fixups', 'linkgraph', 'resolve', 'linkexports', 'linkscope', 'slidepages', 'slidechains', 'slideguard', 'slidelaunch', 'fiximage', 'fixcache', 'fixauth', 'dynamicguest', 'dynamiclibs', 'dynamicguard', 'dynamicbind', 'linkselect', 'dynamickernel', 'dynamicpid', 'bootstart', 'bootcompare', 'bootcpu', 'bootguard', 'bootipc', 'bootservices', 'bootrequest', 'boottest', 'bootcache', 'bootentry', 'bootheap', 'bootunload', 'bootretire', 'bootnoaccess', 'bootconfig', 'bootpost', 'bootvolumes', 'bootfile', 'bootpathguard', 'bootrebase', 'bootbind', 'bootappauth', 'bootsealed', 'bootpager', 'bootapis', 'bootsystem', 'bootstubs', 'bootkernel'];
 const labels: Map<string, string> = new Map<string, string>([
@@ -177,7 +180,158 @@ struct Index {
   @State phoneAction: number = 0;
   @State volume: string = 'empty';
   @State sessionNote: string = '';
+  @State appNote: string = '';
+  private previousAppFault: number = 0;
+  private appNoteUntil: number = 0;
   @State seconds: number = 0;
+
+  @State checkingNetwork: boolean = false;
+  @State sharing: boolean = false;
+  private sessionId: number = 0;
+
+  @State importing: boolean = false;
+  @State ipaStage: string = '';
+  @State canInstall: boolean = false;
+  @State hasGraphics: boolean = false;
+  @State withGraphics: boolean = false;
+
+  private ipaLabel(stage: string): string {
+    switch (stage) {
+      case 'staging': return '正在解包';
+      case 'queued': return '安装排队中';
+      case 'checking': return '校验应用';
+      case 'waiting': return '等待安装';
+      case 'moving': return '写入应用';
+      case 'registering': return '注册应用';
+      case 'restoring': return '正在还原';
+      case 'recovery': return '重启后恢复';
+      default: return '';
+    }
+  }
+
+  private ipaResult(stage: string): string {
+    switch (stage) {
+      case 'installed': return '应用已注册。图标可能稍后出现，请在 iOS 主屏幕打开。';
+      case 'helpers': return '此构建没有安装服务，请使用带辅助程序的构建。';
+      case 'input': return '无法读取所选文件，请重新选择。';
+      case 'space': return '可用空间不足，或应用超出 4 GiB 解包上限。';
+      case 'unsafe': return '压缩包包含不支持的路径、链接、重复文件或加密条目。';
+      case 'invalid': return '应用校验失败。请选择来源可信、未加密的有效 IPA。';
+      case 'restored': return '安装中断，已还原旧版本。';
+      case 'recovery': return '恢复未完成，请停止并重新启动 iOS。';
+      case 'busy': return '上一个安装任务仍在进行。';
+      case 'offline': return '请先启动 iOS 并等待主屏幕出现。';
+      case 'failed': return 'iOS 安装失败，请检查应用包与可用空间。';
+      default: return '无法导入应用，请检查文件及剩余空间。';
+    }
+  }
+
+  private showIpaResult(result: string): void {
+    this.getUIContext().showAlertDialog({
+      title: 'IPA 安装',
+      message: this.ipaResult(result),
+      confirm: { value: '关闭', action: () => {} }
+    });
+  }
+
+  private observeIpa(resume: boolean = false): void {
+    if (this.importing || (!resume && !this.ipaStage)) return;
+    const stage = orchard.ipaStatus();
+    if (!stage || stage === this.ipaStage) return;
+    this.ipaStage = this.ipaLabel(stage) ? stage : '';
+    if ((!resume && !this.ipaStage) || stage === 'recovery') this.showIpaResult(stage);
+  }
+
+  private async selectIpa(path: string = ''): Promise<void> {
+    if (this.importing || this.ipaStage || !this.canInstall || this.phoneAction !== 1) return;
+    const session = this.sessionId;
+    this.importing = true;
+    let result = 'input';
+    try {
+      if (!path) {
+        const context = this.getUIContext().getHostContext();
+        if (!context) return;
+        const files = await new picker.DocumentViewPicker(context).select({
+          maxSelectNumber: 1, fileSuffixFilters: ['iOS 应用|.ipa']
+        });
+        if (files.length !== 1) return;
+        path = files[0];
+      }
+      if (session !== this.sessionId || this.phoneAction !== 1) return;
+      const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
+      try {
+        this.ipaStage = 'staging';
+        result = await orchard.importIpa(file.fd);
+      } finally {
+        fs.closeSync(file);
+      }
+    } catch {
+      result = 'input';
+    } finally {
+      this.importing = false;
+    }
+    if (session !== this.sessionId || this.phoneAction !== 1) return;
+    if (result === 'submitted' || result === 'queued' || result === 'busy') {
+      this.ipaStage = 'queued';
+      this.observeIpa();
+      return;
+    }
+    this.ipaStage = '';
+    this.showIpaResult(result);
+  }
+
+  private chooseIpa(): void {
+    const context = this.getUIContext().getHostContext();
+    if (!context) return;
+    const local = context.filesDir + '/Import.ipa';
+    let available = false;
+    try { available = fs.accessSync(local); } catch { available = false; }
+    if (!available) {
+      this.selectIpa();
+      return;
+    }
+    this.getUIContext().showAlertDialog({
+      title: '安装 iOS 应用',
+      message: '应用目录中有通过调试工具传入的 Import.ipa。请仅安装来源可信的应用。',
+      primaryButton: { value: '选择文件', action: () => { this.selectIpa(); } },
+      secondaryButton: { value: '导入本地包', action: () => { this.selectIpa(local); } }
+    });
+  }
+
+  private networkSummary(result: string): string {
+    if (result === 'busy') return '上一次检查还在进行中。';
+    if (result === 'offline') return 'iOS 网络检查服务尚未就绪。请使用带辅助程序的构建，在主屏幕出现后重试。';
+    if (result === 'timeout') return 'iOS 在 22 秒内没有返回检测结果。';
+    if (!result.startsWith('net=')) return '无法读取本次网络检查结果。';
+    const stage = result.substring(4);
+    const link = stage[0] === '+' ? '已连接' : '未连接';
+    const lookup = stage[1] === '+' ? '成功' : stage[1] === '-' || stage[1] === 'D' ? '失败' : '超时';
+    const web = stage[2] === '+' ? '成功' : stage[2] === 'H' ? '服务器返回非 2xx 状态' :
+      stage[2] === 'S' ? 'TLS 连接失败' : stage[2] === '-' ? '请求失败' :
+        stage[1] === '+' || stage[1] === 'D' ? '超时' : '未执行';
+    return `iOS 网卡　${link}\nDNS 解析　${lookup}\nHTTPS　${web}\n\n由来宾系统访问 example.com。`;
+  }
+
+  private async checkNetwork(): Promise<void> {
+    if (this.checkingNetwork || this.phoneAction !== 1) return;
+    const session = this.sessionId;
+    this.checkingNetwork = true;
+    let result: string = '';
+    try {
+      result = await orchard.session(5);
+    } catch {
+      result = 'error';
+    } finally {
+      this.checkingNetwork = false;
+    }
+    if (this.phoneAction === 1 && session === this.sessionId) {
+      this.getUIContext().showAlertDialog({
+        title: 'iOS 网络检测',
+        message: this.networkSummary(result),
+        confirm: { value: '关闭', action: () => {} }
+      });
+    }
+  }
 
   private phoneScreen: PhoneSurface = new PhoneSurface();
   private contacts: Map<number, number> = new Map<number, number>();
@@ -187,6 +341,7 @@ struct Index {
   @State panelH: number = 0;
   @State displayNote: string = '等待显示服务';
   @State havePicture: boolean = false;
+  @State waitingForDesktop: boolean = false;
 
   private clearTouches(): void {
     if (this.channel) orchard.panelEvent(8, 0, 0, 0, 0, 0, this.channel);
@@ -202,21 +357,37 @@ struct Index {
     orchard.panelForeground(true);
   }
 
+  private updateAppFault(event: number): void {
+    if (event && event !== this.previousAppFault) {
+      this.previousAppFault = event;
+      this.appNoteUntil = this.seconds + 12;
+      const code = event & 127;
+      this.appNote = code === 4 ? 'iOS 应用异常退出 · 非法指令 (SIGILL)' :
+        code === 11 || code === 10 ? 'iOS 应用异常退出 · 内存访问错误' :
+          'iOS 应用异常退出 · 信号 ' + code;
+    } else if (this.appNote && this.seconds >= this.appNoteUntil) {
+      this.appNote = '';
+    }
+  }
+
   private updatePanel(): void {
     const panel = orchard.panelState();
+    this.updateAppFault(panel.appFault);
     if (this.channel !== panel.panelConnection) {
       this.contacts.clear();
       this.channel = panel.panelConnection;
     }
     if (panel.panelWidth > 0 && panel.panelHeight > 0) this.panelSize = panel.panelWidth / panel.panelHeight;
     this.havePicture = panel.connected && panel.frames > 0;
+    this.waitingForDesktop = this.havePicture && panel.frames === 1;
+    this.canInstall = panel.connected && panel.frames > 1 && this.sessionNote === 'SpringBoard 启动完成';
     this.displayNote = panel.displayError ? '显示错误 ' + panel.displayError :
       this.havePicture ? `${panel.panelWidth} × ${panel.panelHeight}  ·  ${panel.frames} 帧` :
         panel.connected ? '显示通道已连接，等待首帧' : '等待显示服务';
   }
 
   private sendTouch(event: TouchEvent): void {
-    if (!this.havePicture || !this.channel || !this.panelW || !this.panelH) return;
+    if (this.sharing || !this.havePicture || !this.channel || !this.panelW || !this.panelH) return;
     if (event.type === TouchType.Cancel) {
       this.clearTouches();
       return;
@@ -244,10 +415,24 @@ struct Index {
   liveScreen() {
     Column({ space: 10 }) {
       Row() {
-        Text('iOS 27.2.1').fontSize(18).fontWeight(FontWeight.Bold).fontColor('#133D33')
-        Blank()
-        Text(`${this.seconds} 秒`).fontSize(14).fontColor('#38604F')
-        Button('停止').id('stop-session').height(36).margin({ left: 12 })
+        Text(this.ipaLabel(this.ipaStage) || (this.withGraphics ? 'iOS · GPU' : 'iOS 27.2.1')).id('ipa-state').fontSize(16)
+          .fontWeight(FontWeight.Bold).fontColor('#133D33').maxLines(1)
+          .layoutWeight(1).minFontSize(11).maxFontSize(16).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(`${this.seconds} 秒`).fontSize(12).fontColor('#38604F').margin({ left: 6 })
+        Button('IPA').id('guest-ipa').height(36).width(44).padding(0).margin({ left: 6 })
+          .fontSize(14).fontColor('#123D34').backgroundColor('#DBECE1')
+          .enabled(this.canInstall && !this.importing && !this.ipaStage && !this.sharing)
+          .onClick(() => { this.chooseIpa(); })
+        Button('文件').id('guest-files').height(36).width(46).padding(0).margin({ left: 5 })
+          .fontSize(14).fontColor('#123D34').backgroundColor('#DBECE1')
+          .enabled(!this.sharing && !this.importing && !this.ipaStage && this.havePicture && !this.waitingForDesktop)
+          .onClick(() => { this.clearTouches(); this.sharing = true; })
+        Button(this.checkingNetwork ? '检测中' : '网络').id('guest-network')
+          .height(36).width(48).padding(0).margin({ left: 5 })
+          .fontSize(14).fontColor('#123D34').backgroundColor('#DBECE1')
+          .enabled(!this.checkingNetwork && !this.sharing).onClick(() => { this.checkNetwork(); })
+        Button('停止').id('stop-session').height(36).width(48).padding(0).margin({ left: 5 })
+          .enabled(!this.importing && !this.sharing).fontSize(14)
           .backgroundColor('#953C2C').onClick(() => { this.clearTouches(); orchard.stop(); })
       }.width('100%')
       Stack() {
@@ -257,11 +442,30 @@ struct Index {
           Text('').width('100%').height('100%').id('ios-touch')
             .onTouch((ev: TouchEvent) => { this.sendTouch(ev); })
         }.width(this.panelW).height(this.panelH).backgroundColor(Color.Black)
+        if (this.waitingForDesktop) {
+          Column() {
+            Blank()
+            Text('正在等待桌面显示').id('guest-waiting').fontColor('#DAE9E5').fontSize(13)
+              .padding({ left: 14, right: 14, top: 9, bottom: 9 }).borderRadius(16)
+              .backgroundColor('#99000000').margin({ bottom: 36 })
+          }.width('100%').height('100%').hitTestBehavior(HitTestMode.None)
+        }
+        if (this.havePicture && this.appNote) {
+          Column() {
+            Blank()
+            Text(this.appNote).id('app-fault').fontColor(Color.White).fontSize(13)
+              .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+              .borderRadius(12).backgroundColor('#E2833227').margin({ bottom: 32 })
+          }.width('100%').height('100%').hitTestBehavior(HitTestMode.None)
+        }
         if (!this.havePicture) {
           Column({ space: 16 }) {
             LoadingProgress().width(36).height(36).color('#AAECC9')
             Text(this.displayNote).fontSize(14).fontColor('#F3FFFA')
           }.hitTestBehavior(HitTestMode.None)
+        }
+        if (this.sharing) {
+          SharePanel({ onClose: () => { this.sharing = false; } })
         }
       }.width('100%').layoutWeight(1).backgroundColor('#0D1915').borderRadius(16).clip(true)
         .onAreaChange((before: Area, area: Area) => {
@@ -283,22 +487,61 @@ struct Index {
     return '等待导入镜像';
   }
 
-  private async startSession(action: number, lean: boolean = false): Promise<void> {
-    if (this.busy || this.computing || this.phoneAction) return;
+  private reportPhoneStatus(): void {
+    let zone = '';
+    try {
+      zone = systemDateTime.getTimezoneSync();
+    } catch {}
+    try {
+      const source = batteryInfo.pluggedType;
+      const charge = batteryInfo.chargingStatus;
+      const plug = source === batteryInfo.BatteryPluggedType.WIRELESS ? 4 :
+        source === batteryInfo.BatteryPluggedType.USB ? 2 : source === batteryInfo.BatteryPluggedType.AC ? 1 : 0;
+      const state = charge === batteryInfo.BatteryChargeState.FULL ? 5 :
+        charge === batteryInfo.BatteryChargeState.ENABLE ? 2 :
+          charge === batteryInfo.BatteryChargeState.DISABLE ? (plug === 0 ? 3 : 4) : 1;
+      const voltage = batteryInfo.voltage;
+      const current = batteryInfo.nowCurrent;
+      orchard.phoneStatus(zone, batteryInfo.batterySOC, state, plug, batteryInfo.isBatteryPresent ? 1 : 0,
+        batteryInfo.batteryTemperature, voltage > 100000 ? Math.round(voltage / 1000) : Math.max(0, voltage),
+        Math.abs(current) <= 100000 ? current : 0);
+    } catch {
+      orchard.phoneStatus(zone, -1, 1, 0, 0, 0, 0, 0);
+    }
+  }
+
+  private async startSession(action: number, lean: boolean = false, graphics: boolean = false): Promise<void> {
+    if (this.busy || this.computing || this.phoneAction || this.importing) return;
     this.channel = 0;
     this.contacts.clear();
     this.havePicture = false;
+    this.waitingForDesktop = false;
+    this.sharing = false;
+    this.appNote = '';
+    this.previousAppFault = 0;
     this.displayNote = '等待显示服务';
+    this.sessionId++;
+    this.withGraphics = graphics;
+    this.canInstall = false;
+    this.ipaStage = '';
+    if (action === 1) {
+      this.reportPhoneStatus();
+      this.observeIpa(true);
+    }
     this.phoneAction = action;
     this.seconds = 0;
     this.sessionNote = action === 1 ? '正在加载内核' : '正在读取固件';
     const timer = setInterval(() => {
       this.seconds++;
-      if (action === 1) this.updatePanel();
       this.sessionNote = orchard.sessionStatus();
+      if (action === 1) {
+        if (this.seconds % 10 === 0) this.reportPhoneStatus();
+        this.updatePanel();
+        this.observeIpa();
+      }
     }, 1000);
     try {
-      const result: string = await orchard.session(lean ? 4 : action);
+      const result: string = await orchard.session(graphics ? 6 : lean ? 4 : action);
       this.sessionNote = result === 'installed' ? '安装完成，可以启动系统' :
         result === 'verified' ? '设备树和系统扩展卷可读' :
         result === 'stopped' ? '已停止' :
@@ -308,6 +551,7 @@ struct Index {
     } finally {
       clearInterval(timer);
       if (action === 1) this.clearTouches();
+      this.sharing = false;
       this.phoneAction = 0;
       this.volume = orchard.sessionStatus();
     }
@@ -324,22 +568,28 @@ struct Index {
       Text(this.volumeLabel() + (this.phoneAction ? '  ·  ' + this.seconds + ' 秒' : ''))
         .fontSize(14).fontColor('#486256')
       if (!this.phoneAction && this.volume === 'installed') {
-        Text('建议精简启动。此模式停用蓝牙、音频及部分后台服务。')
+        Text(this.hasGraphics ? '精简 GPU 支持 Metal 测试。进入桌面后，点「文件」可在鸿蒙与 iOS 应用之间传输文稿。' :
+          '建议精简启动。进入桌面后，点「文件」可在鸿蒙与 iOS 应用之间传输文稿。')
           .fontSize(13).lineHeight(19).fontColor('#486256')
       }
       if (this.sessionNote.length) {
         Text(this.sessionNote).fontSize(13).lineHeight(19).fontColor('#294E41').id('session-note')
       }
       if (this.phoneAction) {
-        Button('停止').id('stop-session').height(40).width('100%')
+        Button('停止').id('stop-volume').height(40).width('100%')
           .backgroundColor('#953C2C').onClick(() => { orchard.stop(); })
       } else {
         Row({ space: 8 }) {
           if (this.volume === 'installed') {
-            Button('精简启动').id('run-light').height(40).layoutWeight(1)
+            Button(this.hasGraphics ? '精简 CPU' : '精简启动').id('run-light').height(40).layoutWeight(1).padding(0).fontSize(14)
               .enabled(!this.busy && !this.computing)
               .backgroundColor('#145641').onClick(() => { this.startSession(1, true); })
-            Button('标准启动').id('run-system').height(40).layoutWeight(1)
+            if (this.hasGraphics) {
+              Button('精简 GPU').id('run-gpu').height(40).layoutWeight(1).padding(0).fontSize(14)
+                .enabled(!this.busy && !this.computing)
+                .backgroundColor('#DBECE1').fontColor('#123D34').onClick(() => { this.startSession(1, true, true); })
+            }
+            Button('标准启动').id('run-system').height(40).layoutWeight(1).padding(0).fontSize(14)
               .enabled(!this.busy && !this.computing)
               .backgroundColor('#DBECE1').fontColor('#123D34').onClick(() => { this.startSession(1); })
           } else {
@@ -347,7 +597,7 @@ struct Index {
               .enabled(!this.busy && !this.computing)
               .backgroundColor('#145641').onClick(() => { this.startSession(2); })
           }
-          Button('检查卷').id('probe-volume').height(40).layoutWeight(1)
+          Button('检查卷').id('probe-volume').height(40).layoutWeight(1).padding(0).fontSize(14)
             .enabled(!this.busy && !this.computing)
             .backgroundColor('#DBECE1').fontColor('#123D34').onClick(() => { this.startSession(3); })
         }.width('100%')
@@ -358,6 +608,7 @@ struct Index {
 
   aboutToAppear(): void {
     this.volume = orchard.sessionStatus();
+    this.hasGraphics = orchard.graphicsAvailable();
     this.display.refresh = () => { this.presentFrame(); };
   }
 

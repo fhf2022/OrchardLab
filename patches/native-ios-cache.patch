@@ -1,5 +1,216 @@
+diff --git a/kernel/avc.cpp b/kernel/avc.cpp
+index 8d7920f..44bc691 100644
+--- a/kernel/avc.cpp
++++ b/kernel/avc.cpp
+@@ -129,6 +129,15 @@ struct Api {
+   }
+ 
+   int connect(unsigned codec) const {
++#ifdef __OHOS__
++    // This code runs on a guest thread, but its .rodata belongs to the HAP.
++    // open's copyinstr accepts a guest address only, as it should.
++    if (codec == kAvc && !active.mac) {
++      char device[sizeof(kDevice)];
++      __builtin_memcpy(device, kDevice, sizeof(device));
++      return open(device, 2);
++    }
++#endif
+     const char* path = codec == kVp9 ? kVp9Device : codec == kAv1 ? kAv1Device : codec == kHevc ? kHevcDevice : kDevice;
+     return open(path, 2);  // O_RDWR
+   }
+@@ -625,16 +634,75 @@ constexpr Base base = {1,       sizeof(Video), nullptr, invalidate, finalize,
+                        nullptr, nullptr,       nullptr, nullptr,    nullptr};
+ constexpr Decoder decoder = {3, start, decode, nullptr, nullptr, nullptr, nullptr, finish, {}};
+ constexpr Table table = {nullptr, &base, &decoder};
++#ifdef __OHOS__
++// OHOS builds this file as plain arm64. VideoToolbox calls the phone's
++// callbacks with the arm64e C ABI. Only our compile-time function symbols
++// cross this boundary. Do not alter incoming pointers or the system provider.
++template <auto Fn>
++static auto phoneCallback() {
++  auto method = Fn;
++#if defined(__aarch64__) && !__has_feature(ptrauth_calls)
++  asm(".arch_extension pauth\n paciza %0" : "+r"(method));
++#endif
++  return method;
++}
++Base phoneBase;
++Decoder phoneMethods;
++Table phoneTable;
++static_assert(__builtin_offsetof(Table, base) == 8 && __builtin_offsetof(Table, video) == 16);
++static_assert(__builtin_offsetof(Base, invalidate) == 24 && __builtin_offsetof(Base, finalize) == 32);
++static_assert(__builtin_offsetof(Decoder, startSession) == 8 &&
++              __builtin_offsetof(Decoder, decodeFrame) == 16 &&
++              __builtin_offsetof(Decoder, finishDelayedFrames) == 56);
++// 24B156 is selected by the cache UUID in has_decoder_abi. Its CoreMedia
++// and VT class declarations use address-diversified fields. Initialize
++// our own records once, in place, before publishing them to VideoToolbox.
++// Unlike the plain factory callback, a field cannot be copied after init.
++void preparePhoneCallbacks() {
++  phoneBase = base;
++  phoneMethods = decoder;
++#if defined(__aarch64__) && !__has_feature(ptrauth_calls)
++#define PHONE_FIELD(slot, target, fieldId, instruction) do {                    \
++    auto local = target;                                                       \
++    const uintptr_t context = (reinterpret_cast<uintptr_t>(&(slot)) &          \
++                               0x0000ffffffffffffULL) |                        \
++                              (uintptr_t(fieldId) << 48);                      \
++    asm(".arch_extension pauth\n " instruction " %0, %1"                       \
++        : "+r"(local) : "r"(context));                                         \
++    (slot) = local;                                                            \
++  } while (false)
++  PHONE_FIELD(phoneTable.base, &phoneBase, 0xb911, "pacda");
++  PHONE_FIELD(phoneTable.video, &phoneMethods, 0x2356, "pacda");
++  PHONE_FIELD(phoneBase.invalidate, &invalidate, 0x3af8, "pacia");
++  PHONE_FIELD(phoneBase.finalize, &finalize, 0x5680, "pacia");
++  PHONE_FIELD(phoneMethods.startSession, &start, 0x7be9, "pacia");
++  PHONE_FIELD(phoneMethods.decodeFrame, &decode, 0xaf83, "pacia");
++  PHONE_FIELD(phoneMethods.finishDelayedFrames, &finish, 0xbfc3, "pacia");
++#undef PHONE_FIELD
++#else
++  phoneTable = {nullptr, &phoneBase, &phoneMethods};
++#endif
++}
++#endif
+ }  // namespace
+ 
+ static int create_decoder(unsigned type, Ref allocator, Ref* out, unsigned codec) {
+   auto original = reinterpret_cast<Factory>(codec == kHevc ? active.hevc_factory : active.factory);
++#ifdef __OHOS__
++  // The built-in remains a separate provider. Let VT choose it if our
++  // session is unavailable rather than invoking a presumed factory here.
++  if (!active.mac && codec == kAvc) original = nullptr;
++#endif
+   auto fallback = [&]() -> int { return original ? original(type, allocator, out) : kUnsupported; };
+   Api api{};
+   if (!api.load(codec)) return fallback();
+   int fd = api.connect(codec);
+   if (fd < 0) return fallback();
+-  int rc = api.CMDerivedObjectCreate(allocator, &table, api.VTVideoDecoderGetClassID(), out);
++  const Table* methods = &table;
++#ifdef __OHOS__
++  if (!active.mac && codec == kAvc) methods = &phoneTable;
++#endif
++  int rc = api.CMDerivedObjectCreate(allocator, methods, api.VTVideoDecoderGetClassID(), out);
+   if (rc) {
+     api.close(fd);
+     return rc;
+@@ -729,6 +797,26 @@ void register_mac_decoders() {
+ }
+ }  // namespace
+ 
++#ifdef __OHOS__
++// Preserve the incoming registration and its factory unmodified. Use
++// the same supplementary decoder API as iDroid's iOS HEVC provider.
++int register_ios_avc(unsigned type, Ref info, void* original_factory) {
++  auto reg = reinterpret_cast<int (*)(unsigned, Ref, Factory)>(active.registration);
++  const int rc = reg(type, info, reinterpret_cast<Factory>(original_factory));
++  if (rc || type != 0x61766331u) return rc;
++  preparePhoneCallbacks();
++  if (register_rated_decoder(type, phoneCallback<create>())) {
++    registered.fetch_or(kAvc, std::memory_order_release);
++    static constexpr char msg[] = "host-video registered HarmonyOS AVC decoder\n";
++    log_line(msg, sizeof(msg) - 1);
++  } else {
++    static constexpr char msg[] = "host-video using built-in AVC decoder\n";
++    log_line(msg, sizeof(msg) - 1);
++  }
++  return rc;
++}
++#endif
++
+ int register_ios_hevc(unsigned type, Ref info, void* original_factory) {
+   auto reg = reinterpret_cast<int (*)(unsigned, Ref, Factory)>(active.registration);
+   // Keep Apple's built-in VCPHEVCDecoder registered so ImageIO/CMPhoto HEIC still
+diff --git a/kernel/avc.h b/kernel/avc.h
+index 1640a1e..1079e97 100644
+--- a/kernel/avc.h
++++ b/kernel/avc.h
+@@ -18,6 +18,10 @@ inline unsigned requested = 0;
+ inline std::atomic<unsigned> registered{0};
+ inline std::atomic<int> mac_reg_state{0};  // 0 = uninit, 1 = registering, 2 = done
+ inline std::atomic<bool> ios_hevc_hooked{false};
++#ifdef __OHOS__
++inline std::atomic<bool> ios_avc_added{false};
++int register_ios_avc(unsigned codec, void* info, void* original_factory);
++#endif
+ inline constexpr char kService[] = "/usr/libexec/videocodecd";
+ inline constexpr char kMacWebKitGpuSuffix[] =
+     "/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU";
+diff --git a/kernel/bsd.cpp b/kernel/bsd.cpp
+index d8ed4f4..74019e0 100644
+--- a/kernel/bsd.cpp
++++ b/kernel/bsd.cpp
+@@ -111,6 +111,9 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a);
+ Sys proc_info(Ctx& c, const uint64_t* a);
+ Sys proc_info_extended_id(Ctx& c, const uint64_t* a);
+ bool net_call(int n, const uint64_t* a, Sys* out);
++#ifdef __OHOS__
++Sys set_fd_nosigpipe(int fd, bool on);
++#endif
+ bool stale_carplay_socket(int fd);
+ int net_lo_closing(int fd);
+ void net_lo_closed(int port);
+@@ -367,6 +370,26 @@ Sys open_bridge(int flags, const char* name, uint8_t stream, unsigned decoder =
+   }
+   // Bridge sockets stand in for host devices (AVC decoder, camera): a disconnected
+   // host must report EPIPE instead of killing the media daemon with SIGPIPE.
++#ifdef __OHOS__
++  // Local sockets can reject O_NOATIME on this platform. Use Honguo's
++  // shared socket status just like the Darwin SO_NOSIGPIPE path.
++  if (decoder) {
++    if (flags & O_NONBLOCK) {
++      int current = fcntl(fd, F_GETFL);
++      if (current < 0 || fcntl(fd, F_SETFL, current | O_NONBLOCK) != 0) {
++        const int err = errno;
++        close(fd);
++        return Sys::fail(d::err(err));
++      }
++    }
++    const auto status = set_fd_nosigpipe(fd, true);
++    if (status.err) {
++      close(fd);
++      return status;
++    }
++    return host(fd);
++  }
++#endif
+   int fl = fcntl(fd, F_GETFL);
+   if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NOATIME | ((flags & O_NONBLOCK) ? O_NONBLOCK : 0)) != 0) {
+     const int err = errno;
+@@ -1054,6 +1077,30 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
+   auto is_idroid_host_daemon = [](const char* exe) {
+     return !strcmp(exe, "/usr/libexec/idroid-daemon") || !strcmp(exe, "/usr/libexec/idroid-installd");
+   };
++#ifdef __OHOS__
++  // The media inbox is in the guest's writable tree. A normal maintenance
++  // write there must never be interpreted as a host assistant command.
++  // Keep the installer wake channel beside quick-actions, outside the guest.
++  if (identity::phone() && !strcmp(g_exe_path, "/usr/libexec/idroid-installd") &&
++      (lflags & O_ACCMODE) == O_RDWR &&
++      (!strcmp(gpth, "/private/var/mobile/Media/iDroidInbox/.wake") ||
++       !strcmp(gpth, "/var/mobile/Media/iDroidInbox/.wake"))) {
++    char name[path::kMax];
++    const int len = snprintf(name, sizeof name, "%s/../ipa-wake.fifo", path::root());
++    if (len < 0 || size_t(len) >= sizeof name) return Sys::fail(d::ENAMETOOLONG_);
++    if (mkfifo(name, 0600) && errno != EEXIST) return Sys::fail(d::err(errno));
++    const int fd = open(name, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
++    if (fd < 0) return host(fd);
++    struct stat st{};
++    if (fstat(fd, &st) != 0 || !S_ISFIFO(st.st_mode) || st.st_uid != getuid() ||
++        (st.st_mode & 0077) || st.st_nlink != 1) {
++      close(fd);
++      return Sys::fail(d::EACCES_);
++    }
++    forced_cloexec = true;
++    return host(fd);
++  }
++#endif
+   // Android writes the host-side FIFO. Only the guest host daemon gets a read endpoint.
+   // Keep it outside the mounted root: guest and host share a Linux uid.
+   if (!strcmp(host_path, "/dev/idroid-quick-actions")) {
 diff --git a/kernel/loader.cpp b/kernel/loader.cpp
-index db09f24..5a42762 100644
+index db09f24..c630bf5 100644
 --- a/kernel/loader.cpp
 +++ b/kernel/loader.cpp
 @@ -83,6 +83,12 @@ struct WrMap {
@@ -33,7 +244,22 @@ index db09f24..5a42762 100644
        if (int e = honguo::cache_image::stage(fd, r, cm.size, cm.file_off, to_host_prot(cm.init_prot),
                                               g_cache.base, g_cache.size))
          fatal("cache relocation %s: %s", host_path, strerror(e));
-@@ -800,7 +806,7 @@ bool is_tsd_read(uint32_t insn) {
+@@ -568,10 +574,12 @@ void apply_cache_words(const char* host_dir, const char* file) {
+     return;
+   }
+   struct Word { uint64_t addr; uint32_t word; };
+-  Word words[64];
++  // The phone's shared layout and snapshot fixes now fit a single overlay.
++  constexpr int maxWords = 128;
++  Word words[maxWords];
+   int count = 0;
+   for (char* line = text + 38; *line;) {
+-    if (count == 64) return;
++    if (count == maxWords) return;
+     char* end;
+     uint64_t addr = strtoull(line, &end, 16);
+     if (end == line || *end != ' ') return;
+@@ -800,7 +808,7 @@ bool is_tsd_read(uint32_t insn) {
    const uint32_t rd = insn & 31;
  #ifdef __OHOS__
    // The native Mac cache still contains the original TPIDRRO_EL0 instructions.
@@ -42,7 +268,7 @@ index db09f24..5a42762 100644
  #endif
    return (insn & 0xFFFFFFE0u) == kMovFromX18 && rd != 18 && rd != 31;
  }
-@@ -888,7 +894,7 @@ bool read_tsd_index(int dir, int map, TSDSites& sites, [[maybe_unused]] bool ori
+@@ -888,7 +896,7 @@ bool read_tsd_index(int dir, int map, TSDSites& sites, [[maybe_unused]] bool ori
    }
  #ifdef __OHOS__
    honguo::cache_text::IndexWindow view;
@@ -51,7 +277,7 @@ index db09f24..5a42762 100644
      const auto& src = g_exec_sources[map];
      view.inspect(src.host_path.c_str(), src.device, src.inode, src.file_off, r.lo, r.hi - r.lo,
                   honguo::cache_image::enabled);
-@@ -900,7 +906,7 @@ bool read_tsd_index(int dir, int map, TSDSites& sites, [[maybe_unused]] bool ori
+@@ -900,7 +908,7 @@ bool read_tsd_index(int dir, int map, TSDSites& sites, [[maybe_unused]] bool ori
      if (pc >= g_corecrypto.lo && pc < g_corecrypto.hi) continue;
      // Cache overlays may have replaced a site since preparation.
  #ifdef __OHOS__
@@ -60,7 +286,7 @@ index db09f24..5a42762 100644
        if (view.word(pc) != (0xD53BD060u | reg)) {
          sites.clear();
          return false;
-@@ -1010,7 +1016,7 @@ void patch_tsd_reads(int dir, const std::vector<vm::Range>& legacy, std::vector<
+@@ -1010,7 +1018,7 @@ void patch_tsd_reads(int dir, const std::vector<vm::Range>& legacy, std::vector<
      if (!indexed.empty() || read_tsd_index(dir, i, sites)) {
        // Share a stub allocation across the images of each executable mapping.
  #ifdef __OHOS__
@@ -69,7 +295,7 @@ index db09f24..5a42762 100644
          // Keep cold, file-backed text out of launchd's anonymous VMAs.
          // Pages already changed by the loader still take the eager path.
          sites.erase(std::remove_if(sites.begin(), sites.end(), [](const auto& site) {
-@@ -1037,6 +1043,15 @@ void patch_tsd_reads(int dir, const std::vector<vm::Range>& legacy, std::vector<
+@@ -1037,6 +1045,15 @@ void patch_tsd_reads(int dir, const std::vector<vm::Range>& legacy, std::vector<
          const uint32_t insn = *reinterpret_cast<const uint32_t*>(pc);
          if (is_tsd_read(insn)) sites.emplace_back(pc, insn & 31);
        }
@@ -85,7 +311,7 @@ index db09f24..5a42762 100644
        patch_tsd_sites(sites);
      }
  #ifdef __OHOS__
-@@ -1069,7 +1084,7 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
+@@ -1069,7 +1086,7 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
                     strcmp(name, "/System/Library/Frameworks/IOKit.framework/IOKit") == 0);
      const bool is_pthread = strcmp(name, "/usr/lib/system/libsystem_pthread.dylib") == 0;
  #ifdef __OHOS__
@@ -94,7 +320,7 @@ index db09f24..5a42762 100644
  #else
      const bool do_tsd = is_tsd_library(name);
  #endif
-@@ -1412,7 +1427,7 @@ void map_shared_cache(const char* guest_dir) {
+@@ -1412,7 +1429,7 @@ void map_shared_cache(const char* guest_dir) {
    std::vector<TSDSites> cpu_reads;
    std::vector<TSDSites> indexed;
  #ifdef __OHOS__
@@ -103,7 +329,7 @@ index db09f24..5a42762 100644
      // A complete, validated index makes the legacy walk of every image
      // redundant. Touching those scattered headers on OHOS leaves several
      // MiB of page tables per process even after MADV_DONTNEED.
-@@ -1650,7 +1665,7 @@ void reset_and_map_shared_cache(const char* guest_dir) {
+@@ -1650,7 +1667,7 @@ void reset_and_map_shared_cache(const char* guest_dir) {
          if (r == MAP_FAILED)
            fatal("remap %s @%#llx: %s", g_wr_files[f], (unsigned long long)wm.addr, strerror(errno));
  #ifdef __OHOS__
@@ -130,10 +356,22 @@ index cb7d4c5..71c72e8 100644
    if (wait_battery || wait_wifi) {
      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
 diff --git a/kernel/proc.cpp b/kernel/proc.cpp
-index ea5c4e6..a85f5e2 100644
+index ea5c4e6..9f96236 100644
 --- a/kernel/proc.cpp
 +++ b/kernel/proc.cpp
-@@ -1929,6 +1929,13 @@ static void clear_assumed_identity();
+@@ -300,6 +300,11 @@ struct Table {
+   // Bumped and futex-woken on every process event (exec, fork, exit, a watched signal, a
+   // freed stray record): pid 1's process watcher sleeps on it, and claim_reservation_or_exit.
+   std::atomic<uint32_t> events;
++#if defined(__OHOS__) && defined(HONGUO_DEBUG_FAULTS)
++  int32_t phone_recent_pid;
++  int64_t phone_recent_at;
++  bool phone_installing;
++#endif
+   void* slots[8];                // shared kernel objects other modules keep (by name below)
+   int32_t next_pid;
+   std::atomic<MemoryPressure> pressure;  // shared percentage and sample validity
+@@ -1929,6 +1934,13 @@ static void clear_assumed_identity();
    if (exec_start) {
      const auto enter = honguo::monotonicUs();
      const char* leaf = strrchr(resolved, '/');
@@ -147,7 +385,27 @@ index ea5c4e6..a85f5e2 100644
      logf("host-exec ms=%llu host=%d guest=%d loadUs=%llu holdUs=%llu setupUs=%llu beforePtKiB=%d ptKiB=%d program=%s",
           enter / 1000, getpid(), self().pid, loaded - exec_start, resumed - loaded, enter - resumed,
           before_pt, honguo::pageTablesKiB(), leaf ? leaf + 1 : resolved);
-@@ -2284,6 +2291,37 @@ bool is_early_shed_appex(const char* path) {
+@@ -1991,6 +2003,19 @@ void on_exit(int status) {
+   if (!g_ending.compare_exchange_strong(none, gettid(), std::memory_order_acq_rel)) stay_if_ending();
+   if (g) {
+ #if defined(__OHOS__) && defined(HONGUO_DEBUG_FAULTS)
++    // Publish only a final fault from a direct application executable.
++    // Helpers, extensions, ordinary exits and pressure kills are not UI faults.
++    const auto reason = static_cast<uint32_t>(status & 0x7f);
++    if (identity::phone() && honguo::cache_text::history &&
++        (reason == 4 || reason == 5 || reason == 6 || reason == 10 || reason == 11)) {
++      std::string_view path(self().path);
++      if (path.starts_with("/private/")) path.remove_prefix(8);
++      if (path.starts_with(kAppsDir) && path.substr(0, path.rfind('/')).ends_with(".app") &&
++          path.find(".appex/") == std::string_view::npos && path.find(".xpc/") == std::string_view::npos) {
++        const uint32_t event = (static_cast<uint32_t>(self().pid) << 8) | reason;
++        honguo::cache_text::history->phoneAppFault.store(event, std::memory_order_relaxed);
++      }
++    }
+     if (log_on(Log::kFrames))
+       logf("host-exit ms=%llu host=%d guest=%d status=%#x", honguo::monotonicUs() / 1000,
+            getpid(), self().pid, status);
+@@ -2284,6 +2309,69 @@ bool is_early_shed_appex(const char* path) {
           bundle.find("Complication") != std::string_view::npos;
  }
  
@@ -160,6 +418,38 @@ index ea5c4e6..a85f5e2 100644
 +  return h && h->phoneLean && identity::phone() &&
 +         h->phoneTablesKiB.load(std::memory_order_relaxed) >= 310u * 1024;
 +}
++
++// Match the exact system executables. Guest applications can reuse leaf names.
++constexpr bool phone_poster_provider(std::string_view path) {
++  constexpr std::string_view dir = "/System/Library/ExtensionKit/Extensions/";
++  if (!path.starts_with(dir)) return false;
++  const auto rel = path.substr(dir.size());
++  return rel == "MercuryPosterExtension.appex/MercuryPosterExtension" ||
++         rel == "CollectionsPoster.appex/CollectionsPoster";
++}
++static_assert(!phone_poster_provider("/Applications/MercuryPosterExtension.appex/MercuryPosterExtension"));
++
++// SpringBoard suspends and resumes these clients between requests. If
++// they are given the disposable-extension score on suspend, the home
++// screen re-creates them immediately, even on an otherwise idle phone.
++constexpr bool phone_home_client(std::string_view path) {
++  return phone_poster_provider(path) ||
++         path == "/Applications/PosterBoard.app/PosterBoard" ||
++         path == "/Applications/InputUI.app/InputUI" ||
++         path == "/Applications/WidgetRenderer_Default.app/WidgetRenderer_Default" ||
++         path == "/Applications/Spotlight.app/Spotlight";
++}
++static_assert(!phone_home_client("/var/containers/Bundle/Application/a/A.app/Spotlight"));
++
++constexpr bool phone_install_service(std::string_view path) {
++  return path == "/usr/libexec/installd" || path == "/usr/libexec/containermanagerd_system" ||
++         path == "/System/Library/PrivateFrameworks/InstallCoordination.framework/Support/installcoordinationd" ||
++         path == "/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/"
++                 "com.apple.MobileInstallationHelperService.xpc/com.apple.MobileInstallationHelperService";
++}
++
++static_assert(!phone_install_service("/var/containers/Bundle/Application/a/A.app/installd"));
++static_assert(phone_install_service("/usr/libexec/installd"));
 +
 +// News timelines and background controls on 24B156 don't have "Widget"
 +// in the bundle name. Match only these extension executables, never the
@@ -185,13 +475,17 @@ index ea5c4e6..a85f5e2 100644
  ShedLevels shed_levels(long total_kb) {
    ShedLevels l{12, 12, 6, 3};
    if (total_kb <= 0) return l;
-@@ -2319,6 +2357,27 @@ int oom_score_adj(const char* path, bool suspended) {
+@@ -2319,6 +2407,68 @@ int oom_score_adj(const char* path, bool suspended) {
    const std::string_view gp(path);
  #ifdef __OHOS__
    if (!suspended && identity::mac() && honguo::sessionUi(gp)) return 0;
 +  // On first boot SpringBoard waits synchronously for these services.
 +  // Class them between the existing foreground (0) and ordinary daemon
 +  // (300) classes. They remain reclaimable ahead of the actual UI.
++#ifdef HONGUO_DEBUG_FAULTS
++  if (identity::phone() && honguo::cache_text::history && honguo::cache_text::history->phoneLean &&
++      phone_home_client(gp)) return 0;
++#endif
 +  if (!suspended && identity::phone()) {
 +    const auto base = gp.substr(gp.rfind('/') + 1);
 +    // A launched phone app needs room to create its first window.
@@ -202,18 +496,55 @@ index ea5c4e6..a85f5e2 100644
 +    if ((appPath.starts_with("/Applications/") || appPath.starts_with(kAppsDir)) &&
 +        appPath.substr(0, appPath.rfind('/')).ends_with(".app") &&
 +        appPath.find(".appex/") == std::string_view::npos && !base.starts_with("WidgetRenderer") &&
-+        base != "Spotlight" && base != "InputUI" && base != "PosterBoard")
++        base != "Spotlight" && base != "InputUI" && base != "PosterBoard") {
++#ifdef HONGUO_DEBUG_FAULTS
++      // Leave a running bundle at the ordinary foreground score of the
++      // host. The previous score of 100 coincided with repeated early exits.
++      // A hold is handled separately by pid_suspend.
++      if (appPath.starts_with(kAppsDir) && honguo::cache_text::history &&
++          honguo::cache_text::history->phoneLean)
++        return 0;
++#endif
 +      return 100;
++    }
++#ifdef HONGUO_DEBUG_FAULTS
++    if (const auto* h = honguo::cache_text::history; h && h->phoneLean) {
++      // The launcher waits for the poster store and system status. The
++      // phone repeatedly reclaimed these clients before their first reply.
++      if (gp == "/usr/libexec/dasd" ||
++          gp == "/System/Library/PrivateFrameworks/ChronoCore.framework/Support/chronod" ||
++          gp == "/System/Library/PrivateFrameworks/SystemStatusServer.framework/Support/systemstatusd") return 0;
++      // AVFoundation reads the container in mediaparserd before asking
++      // videocodecd for a session. Losing it here retries every ten seconds.
++      if (gp == "/System/Library/PrivateFrameworks/Pasteboard.framework/Support/pasted" ||
++          gp == "/usr/libexec/mediaparserd" || gp == "/usr/libexec/videocodecd" ||
++          gp == "/usr/libexec/mediaplaybackd" ||
++          // Local AVPlayer asks for the current output route and caption
++          // preferences even for a silent MP4. Both are demand started.
++          gp == "/usr/libexec/airplayd" ||
++          gp == "/System/Library/Frameworks/MediaAccessibility.framework/XPCServices/"
++                "com.apple.accessibility.mediaaccessibilityd.xpc/com.apple.accessibility.mediaaccessibilityd") return 0;
++      if (h->phoneInstalling.load(std::memory_order_relaxed) && phone_install_service(gp)) return 0;
++    }
++#endif
 +    if (base == "biometrickitd" || base == "chronod" || base == "nanoregistryd" ||
 +        base == "profiled" || base == "MobileGestaltHelper" || base == "com.apple.datamigrator" ||
 +        base == "installd" || base == "containermanagerd_system" || base == "dasd" ||
 +        base == "systemstatusd")
 +      return 150;
++#ifdef HONGUO_DEBUG_FAULTS
++    if (honguo::cache_text::history && honguo::cache_text::history->phoneLean) {
++      // Files waits on both daemons before it can show its first window.
++      // Keep them reclaimable ahead of the UI, after background helpers.
++      if (base == "fileproviderd" || base == "filecoordinationd") return 120;
++      if (base == "com.apple.MobileInstallationHelperService") return 150;
++    }
++#endif
 +  }
  #endif
    if (is_webkit_helper(gp)) return 200;  // on macOS in an .xpc, not an extension
    if (gp.find(".appex/") != std::string_view::npos) return 500;
-@@ -2439,6 +2498,14 @@ IdleExitPolicy idle_exit_policy(int64_t uptime_ns, int64_t hidden_for_ns, int li
+@@ -2439,6 +2589,14 @@ IdleExitPolicy idle_exit_policy(int64_t uptime_ns, int64_t hidden_for_ns, int li
    // XNU disables the long-idle reaper on macOS (MEMORYSTATUS_REAPER_ENABLED_DEFAULT = FALSE).
    if (is_mac) return p;
    constexpr int64_t kSec = 1000000000LL;
@@ -228,7 +559,86 @@ index ea5c4e6..a85f5e2 100644
    // Let boot and initial migrations settle before proactive idle-exit begins.
    if (uptime_ns < 90 * kSec) return p;
    // XNU's long-idle reaper defaults to 300 s (MEMORYSTATUS_REAPER_MIN_AGE_SECS_DEFAULT) below
-@@ -3839,6 +3906,16 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
+@@ -2761,6 +2919,68 @@ bool reap_picked_idle_exit(int32_t pid, pid_t host, int64_t now, int64_t min_idl
+   return false;
+ }
+ 
++#if defined(__OHOS__) && defined(HONGUO_DEBUG_FAULTS)
++namespace {
++// A short switch to the document panel or another app should not mean a cold launch.
++// Keep iDroid's normal suspension and shedding. Defer only its extra host penalty,
++// for one installed app and at most 45 s. This never requests a negative score.
++constexpr int64_t kPhoneSwitchNs = 45'000'000'000LL;
++constexpr bool phone_switch_budget(MemoryPressure sample, unsigned tables, bool hidden, bool installing) {
++  return !sample.incomplete && sample.level >= 18 && tables && tables < 338u * 1024 &&
++         !hidden && !installing;
++}
++static_assert(phone_switch_budget({24, false}, 320 * 1024, false, false));
++static_assert(!phone_switch_budget({17, false}, 320 * 1024, false, false));
++static_assert(!phone_switch_budget({24, false}, 338 * 1024, false, false));
++static_assert(!phone_switch_budget({24, false}, 320 * 1024, false, true));
++static_assert(!phone_switch_budget({24, false}, 320 * 1024, true, false));
++
++bool phone_can_keep_recent(MemoryPressure pressure) {
++  const auto* h = honguo::cache_text::history;
++  return h && h->phoneLean && identity::phone() &&
++         phone_switch_budget(pressure, h->phoneTablesKiB.load(std::memory_order_relaxed),
++                             g->panel_hidden.load(std::memory_order_relaxed),
++                             h->phoneInstalling.load(std::memory_order_relaxed));
++}
++
++// All accesses to the retained PID are under g->lock. Verify the same guest
++// process is still suspended, and never touch an old numeric host PID directly.
++void phone_release_recent_locked() {
++  if (!g->phone_recent_pid) return;
++  const Proc* old = by_pid(g->phone_recent_pid);
++  if (old && old->used && !old->exited && old->host_pid > 0 && old->hold.held &&
++      old->held_since_ns == g->phone_recent_at) {
++    const int score = process_score(*old, true);
++    write_oom_score_adj(old->host_pid, score);
++    ILOG(kFrames, "host-recent release pid=%d score=%d", old->pid, score);
++  }
++  g->phone_recent_pid = 0;
++  g->phone_recent_at = 0;
++}
++
++void phone_update_priorities(int64_t now, MemoryPressure sample) {
++  const auto* history = honguo::cache_text::history;
++  if (!history || !history->phoneLean || !identity::phone()) return;
++  // PID 1 samples once per second. On a job transition update existing workers
++  // too, including workers that were running before the inbox was signalled.
++  const bool installing = history->phoneInstalling.load(std::memory_order_relaxed);
++  shm::Hold h(g->lock);
++  if (g->phone_recent_pid &&
++      (!phone_can_keep_recent(sample) || now < g->phone_recent_at ||
++       now - g->phone_recent_at >= kPhoneSwitchNs)) phone_release_recent_locked();
++  if (g->phone_installing == installing) return;
++  g->phone_installing = installing;
++  int changed = 0;
++  for (const auto& p : g->procs) {
++    if (!p.used || p.exited || p.host_pid <= 0 || p.hold.held || !phone_install_service(p.path)) continue;
++    write_oom_score_adj(p.host_pid, process_score(p, false));
++    ++changed;
++  }
++  ILOG(kFrames, "host-install active=%d existing=%d", int(installing), changed);
++}
++}  // namespace
++#endif
++
+ void shed_under_pressure() {
+   static std::atomic<int64_t> last_ns{0};
+   const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+@@ -2784,6 +3004,9 @@ void shed_under_pressure() {
+     fclose(f);
+   }
+   const auto pressure = memory_pressure().sample(total_kb, avail_kb);
++#if defined(__OHOS__) && defined(HONGUO_DEBUG_FAULTS)
++  phone_update_priorities(now, pressure);
++#endif
+   if (pressure.incomplete) {
+     g->pressure.store(pressure);
+     return;
+@@ -3839,6 +4062,16 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
    // The caller may drop its last send right immediately after spawn returns.
    // Reuse the session setup handshake to wait until the child has copied it.
    const bool wait_setup = want_setsid || has_fileports;
@@ -236,7 +646,7 @@ index ea5c4e6..a85f5e2 100644
 +  // Validate the request first. XPC can already have a running proxy
 +  // here. Report EAGAIN before committing its replacement image or
 +  // creating a new process. The caller decides whether to retry.
-+  if (phone_table_pressure() &&
++  if (phone_table_pressure() && !phone_poster_provider(spawn_path) &&
 +      (is_early_shed_appex(spawn_path) || phone_background_control(spawn_path))) {
 +    honguo::cache_text::history->phoneDeferred.fetch_add(1, std::memory_order_relaxed);
 +    return trap::Sys::fail(d::EAGAIN_);
@@ -245,7 +655,7 @@ index ea5c4e6..a85f5e2 100644
    if (setexec && !trap::begin_open_exec()) return trap::Sys::fail(d::EBUSY_);
    if (setexec && (want_setpgroup || want_setsid)) {
      // XNU (bsd/kern/kern_exec.c) ends the process with SIGKILL when SETEXEC cannot apply
-@@ -5020,6 +5097,21 @@ bool start_time_of(int32_t pid, int64_t* sec, int32_t* usec) {
+@@ -5020,6 +5253,21 @@ bool start_time_of(int32_t pid, int64_t* sec, int32_t* usec) {
  }
  
  trap::Sys setsid() {
@@ -267,7 +677,7 @@ index ea5c4e6..a85f5e2 100644
    pid_t r = ::setsid();
    if (r < 0) {
      const int saved_errno = errno;
-@@ -5061,6 +5153,23 @@ trap::Sys setpgid(int32_t gpid, int32_t gpgid) {
+@@ -5061,6 +5309,23 @@ trap::Sys setpgid(int32_t gpid, int32_t gpgid) {
      if (!target || target->exited) return trap::Sys::fail(d::ESRCH_);
      // The first guest process can lead a session without leading its host's.
      if (target->sid == target->pid) return trap::Sys::fail(d::EPERM_);
@@ -291,3 +701,102 @@ index ea5c4e6..a85f5e2 100644
      target_hpid = target->host_pid;
      if (target_gpgid == target_gpid) {
        target_hpgid = target->host_pid;
+@@ -6290,10 +6555,28 @@ trap::Sys pid_suspend_resume(int32_t pid, bool suspend) {
+       p->held_since_ns = now_ns > 0 ? now_ns : 1;
+       __atomic_store_n(&p->hold.held, 1, __ATOMIC_RELEASE);
+       const int next = process_score(*p, true);
++#if defined(__OHOS__) && defined(HONGUO_DEBUG_FAULTS)
++      if (next == 600 && process_score(*p, false) == 0 && phone_can_keep_recent(memory_pressure()) &&
++          strstr(p->path, kAppsDir) &&
++          is_sheddable_suspended_app(p->path, true, p->held_since_ns, now_ns, 0)) {
++        phone_release_recent_locked();
++        g->phone_recent_pid = p->pid;
++        g->phone_recent_at = p->held_since_ns;
++        ILOG(kFrames, "host-recent hold pid=%d", p->pid);
++        return trap::Sys::ok();
++      }
++#endif
+       if (next != process_score(*p, false)) write_oom_score_adj(p->host_pid, next);
+       return trap::Sys::ok();
+     }
+     if (p->hold.held) {
++#if defined(__OHOS__) && defined(HONGUO_DEBUG_FAULTS)
++      if (g->phone_recent_pid == p->pid) {
++        ILOG(kFrames, "host-recent resume pid=%d", p->pid);
++        g->phone_recent_pid = 0;
++        g->phone_recent_at = 0;
++      }
++#endif
+       const int next = process_score(*p, false);
+       if (next != process_score(*p, true)) write_oom_score_adj(p->host_pid, next);
+       p->held_since_ns = 0;
+diff --git a/kernel/signals.cpp b/kernel/signals.cpp
+index 8b977b4..32d51e0 100644
+--- a/kernel/signals.cpp
++++ b/kernel/signals.cpp
+@@ -1770,13 +1770,20 @@ bool probe_hit(ucontext_t* uc) {
+   // retrying, even if the other thread owns the patching step.
+   bool redirect_mac_create = false;
+   bool redirect_ios_hevc = false;
++  bool add_ios_avc = false;
+   if (g_decoder_registration) {
+     if (avc::active.create_session && m.pc == avc::active.create_session) {
+       redirect_mac_create = true;
+     } else if (!avc::active.create_session && m.pc == avc::active.registration) {
++#ifdef __OHOS__
++      if ((avc::requested & avc::kAvc) && m.regs[0] == 0x61766331 && m.regs[2] &&
++          !avc::ios_avc_added.exchange(true, std::memory_order_acq_rel)) {
++        add_ios_avc = true;
++#else
+       if ((avc::requested & avc::kAvc) && m.regs[0] == 0x61766331 && m.regs[2] == avc::active.factory) {
+         m.regs[2] = reinterpret_cast<uintptr_t>(&avc::create);
+         if (!(avc::registered.fetch_or(avc::kAvc) & avc::kAvc)) logf("ikernel: registered Android AVC decoder");
++#endif
+       } else if ((avc::requested & avc::kHevc) && m.regs[0] == 0x68766331 &&
+                  m.regs[2] == avc::active.hevc_factory &&
+                  !avc::ios_hevc_hooked.exchange(true, std::memory_order_acq_rel)) {
+@@ -1787,6 +1794,9 @@ bool probe_hit(ucontext_t* uc) {
+   }
+   auto apply_redirect = [&]() {
+     if (redirect_mac_create) m.pc = reinterpret_cast<uintptr_t>(&avc::mac_create_session);
++#ifdef __OHOS__
++    else if (add_ios_avc) m.pc = reinterpret_cast<uintptr_t>(&avc::register_ios_avc);
++#endif
+     else if (redirect_ios_hevc) m.pc = reinterpret_cast<uintptr_t>(&avc::register_ios_hevc);
+   };
+   if (g_probe_busy.test_and_set(std::memory_order_acquire)) {
+@@ -1801,7 +1811,8 @@ bool probe_hit(ucontext_t* uc) {
+         if (redirect_mac_create) {
+           p.hits_left = 1;
+           logf("ikernel: registering Android video decoder in %s", g_exe_path);
+-        } else if ((avc::registered.load(std::memory_order_acquire) | (redirect_ios_hevc ? avc::kHevc : 0u)) ==
++        } else if ((avc::registered.load(std::memory_order_acquire) | (add_ios_avc ? avc::kAvc : 0u) |
++                    (redirect_ios_hevc ? avc::kHevc : 0u)) ==
+                    (avc::requested & (avc::kAvc | avc::kHevc))) {
+           p.hits_left = 1;
+         }
+@@ -2419,6 +2430,14 @@ static bool has_decoder_abi() {
+       if (pc == t.hevc_factory && !(avc::requested & avc::kHevc)) continue;
+       memobj::Region r{};
+       constexpr int rx = PROT_READ | PROT_EXEC;
++#ifdef __OHOS__
++      // The iOS cache is demand-loaded on this host. A known text page
++      // can still be read-only at exec, before the first instruction fetch.
++      if (!t.mac && memobj::region(pc, &r) && r.lo <= pc && r.hi >= pc + 8 &&
++          r.prot == PROT_READ && honguo::cache_text::activateText(pc, false)) {
++        memobj::bump_maps_gen();
++      }
++#endif
+       if (!memobj::region(pc, &r) || r.lo > pc || r.hi < pc + 8 || (r.prot & rx) != rx) return false;
+     }
+     avc::active = t;
+@@ -2436,6 +2455,9 @@ void probes_enable(bool on) {
+     avc::registered = 0;
+     avc::mac_reg_state = 0;
+     avc::ios_hevc_hooked = false;
++#ifdef __OHOS__
++    avc::ios_avc_added = false;
++#endif
+     avc::active = {};
+     g_decoder_registration = false;
+     g_nprobes = 0;

@@ -324,3 +324,8 @@ Clang 和 ld64.lld 分别生成 iOS ARM64 可执行文件与 OrchardDraw.dylib�
 - 标准模式有 571 项，两个辅助进程一直运行至首帧，未复现统一进程的 SIGILL。第 41 秒记录 93 次进程意外退出。未验证网络解析、安装外部应用或标准模式桌面。
 - 精简模式有 518 项，保留原生 mDNSResponder，用上游 [idroid-installd](https://github.com/tiann/iDroid/blob/a749a5a11c5b209576969e65f9df2eae7563145c/guest/installer/idroid-installd.m) 监听 `com.apple.springboard.finishedstartup`。每次启动清理上一次的两字节标记，当前会话收到通知后生成 `private/var/idroid/home-ready`。实测收到通知时显示可能仍停留在第一帧。随后计数达到 23 帧，另以屏幕实测确认主屏幕出现。
 - `scripts/test-boot.ps1 -Lean -RequireStartup -MinFrames 2 -StopAfter` 可检查通知、原生显示记录和停止后的进程清理。需要手机已安装系统、启动页在前台。
+
+### 基础包验证
+
+- 在同一台手机安装 `-GuestMode Core` 构建，检查 HAP 中安装器未嵌入可选辅助程序。复用已有系统卷，精简服务表有 517 项，不注册 iDroid 安装和 DNS 服务。此前安装过的文件仍保留在卷上。
+- `-Lean -MinFrames 2` 检查通过。一次启动在第 73 秒观察到主屏幕，点按后进入系统设置。停止会话后只剩原宿主进程。未使用空白卷验证首次安装，也未在 macOS 上重新编译辅助程序。
