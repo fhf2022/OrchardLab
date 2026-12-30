@@ -135,4 +135,4 @@
 - [OHOS 适配目录](https://github.com/hackeris/honguo/tree/998bb77fae1959bb96870bdf267e7063dd0788de/app/ports/idroid/ohos) 提供代码页、缓存重定位、TSD 窗口、分页、文件端口和元数据链接实现。仅复制补丁会缺少头文件或链接包装。
 - [进程与会话目录](https://github.com/hackeris/honguo/tree/998bb77fae1959bb96870bdf267e7063dd0788de/app/entry/src/main/cpp/macos) 中的 child、supervisor、session 及内存压力监测一同接入。手机增加了 iOS 与首次格式化两种入口，保留对照样本。
 - [安装器构建脚本](https://github.com/hackeris/honguo/blob/998bb77fae1959bb96870bdf267e7063dd0788de/app/ports/idroid/build-installer.sh) 的 Go overlay 与 TLS 槽用于独立的 ARM64 安装器进程。编译器和模块缓存在项目 out 目录，未修改系统 Go 安装。
-- [鸿果的平板验收记录](https://github.com/hackeris/honguo/blob/998bb77fae1959bb96870bdf267e7063dd0788de/app/docs/compatibility-validation.md) 涉及 SLG-W10、API 26、macOS。此次只测 PLR-AL30 手机和 iOS。对照样本在手机的地址预留失败不能外推为所有平板都能成功，也没有对用户的 GEM-W00 进行本轮调试。
+- [鸿果的平板验收记录](https://github.com/hackeris/honguo/blob/998bb77fae1959bb96870bdf267e7063dd0788de/app/docs/compatibility-validation.md) 涉及 SLG-W10、API 26、macOS。此次只测 PLR-AL30 手机和 iOS。对照样本在手机的地址预留失败不能外推为所有平板都能成功，本次没有在 GEM-W00 平板上运行同一套测试。

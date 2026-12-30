@@ -48,6 +48,6 @@ P28 改用[鸿果的鸿蒙原生移植](honguo.md)和它锁定的 iDroid 提交�
 
 ## 存储与源码管理
 
-保留独立私有仓库，使用 `upstream.lock` 和补丁复现上游修改，避免重复提交整个上游仓库。应用使用独立名称、包名和图标，遵守[上游名称与图标约定](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/TRADEMARKS.md)。原生内核还依赖鸿果版本锁，具体许可沿用各上游文件声明。
+[OrchardLab](https://github.com/fhf2022/OrchardLab) 按 [GPL-3.0-or-later](../LICENSE) 开源。工程使用 `upstream.lock` 和补丁复现上游修改，避免重复提交整个上游仓库。应用使用独立名称、包名和图标，遵守[上游名称与图标约定](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/TRADEMARKS.md)。原生内核还依赖鸿果版本锁，具体许可沿用各上游文件声明。
 
 24B156 的四个安装输入共 10,821,355,888 字节，保存在用户 Downloads 中。传输时手机上也要保存输入。系统卷与缓存解包后另占空间。已安装系统的手机使用 Cryptex 中现有的缓存，核对来源后可移除重复输入。本次从手机回收约 15.90 GiB，保留电脑上的四个安装组件。旧版精简环境的 84 个输入约 5.82 GiB，可以独立核对 SHA-256。稀疏磁盘的逻辑容量不等于实际占用。

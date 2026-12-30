@@ -1,10 +1,19 @@
 # 果园实验室 · OrchardLab
 
-在鸿蒙手机上研究 iOS 用户空间的兼容性。工程以原生 HAP、ArkTS、HarmonyOS Native SDK 和 C++20 实现，基于 [tiann/iDroid](https://github.com/tiann/iDroid) 的用户态内核。仅使用原生鸿蒙进程，不依赖 Android 兼容容器。
+OrchardLab 把 [iDroid](https://github.com/tiann/iDroid) 的 iOS 用户态内核和[鸿果](https://github.com/hackeris/honguo)的鸿蒙原生适配移植到 HarmonyOS 手机。原生 HAP 通过 ArkTS、HarmonyOS Native SDK 和 C++20 运行 ARM64 程序。系统启动不依赖 Android 兼容容器。
 
-[原生启动与补丁对照](docs/honguo.md) · [技术选择与参考项目](docs/port.md) · [手机验证记录](docs/phone.md)
+[GPL-3.0-or-later](LICENSE) · [原生启动与补丁对照](docs/honguo.md) · [技术选择与参考项目](docs/port.md) · [手机验证记录](docs/phone.md)
 
-**当前主线**  在 PLR-AL30 的签名调试 HAP 中，通过鸿果的原生会话调用 iDroid 用户态内核。使用 iPhone14,7、iOS 27.2.1、24B156 的原始 dyld 和 arm64e 共享缓存。手机已在虚拟磁盘完成 newfs_apfs 和系统卷安装。PID 1 launchd 成功启动 fsck、mount、SpringBoard 和 backboardd，显示通道已收到来自系统的白苹果首帧。精简配置已进入 SpringBoard 主屏幕。真机验证了横向翻页、“设置 → 通用 → 关于本机”，以及 iOS 计算器的 23 × 47 = 1,081。部分小组件空白、无壁纸，系统仍会回收后台任务，应用可能需要再次启动。没有使用卓易通、Android 容器或 APK。
+## 真机进展
+
+在 HarmonyOS 7 手机 PLR-AL30（API 26）上，签名调试 HAP 已从 iPhone14,7 的 iOS 27.2.1（24B156）系统卷进入 SpringBoard 主屏幕。原始 dyld 和 arm64e 共享缓存由 iDroid 加载。来宾 launchd 启动文件系统检查、挂载、SpringBoard 和 backboardd，解释器仅用于独立诊断。
+
+| 模式 | 验证范围 |
+| --- | --- |
+| 精简启动 | 主屏幕翻页，打开设置、通用和关于本机。进入实用工具，使用系统计算器完成 23 × 47 = 1,081 |
+| 标准启动 | 已收到 780 × 1688 的系统首帧。后台服务频繁被回收，尚未通过桌面交互验收 |
+
+目前为实验性移植。小组件可能空白，壁纸和部分系统服务不完整。启动和交互有延迟，后台应用可能重新启动。仓库提供源代码、补丁和构建脚本，固件和本机签名材料由使用者自行准备。
 
 ## 在手机上复现
 
@@ -15,7 +24,7 @@ Windows 主机使用 PowerShell 7、DevEco Studio 及其本地 SDK、Git、Pytho
 3. 执行 `python -B scripts/fetch-phone.py`。通过上游下载器解析苹果固件的 ZIP 目录，只在用户 Downloads 下的 `OrchardLab/members-24B156` 写入四个所需组件。已存在的不同文件会保留并报错。
 4. 执行 `./scripts/sync-firmware.ps1 -Target '<手机 HDC 标识>'`。核对每个组件的 SHA-256。点“检查卷”验证设备树和 OS 卷首块，点“安装系统”运行原版 fwprep。第一次安装需要联网，HAP 只声明普通联网权限。安装期间请保留当前应用和 HDC 连接。
 5. 在 PLR-AL30 上建议点“精简启动”，该模式减少硬件、音频及云端服务。点“标准启动”可切换到完整服务清单。两种模式从同一份原始定义生成，共用一个数据盘。看见苹果标志后等待主屏幕，向左滑到第二页可打开实用工具里的计算器。画面底部上滑返回。右上角的“停止”会结束本次会话并保留卷。
-6. 已安装系统时，在应用前台运行 `./scripts/test-boot.ps1 -Target '<手机 HDC 标识>' -Lean` 交叉核对主窗口、SpringBoard 里程碑和原生帧记录。对已运行的会话改用 `-Observe`。增加 `-MinFrames 2` 可排除只有单帧的会话，这项检查不替代桌面验收。加 `-StopAfter` 时，脚本还会核对返回启动页及该应用 UID 下只余原宿主进程。
+6. 已安装系统时，在应用前台运行 `./scripts/test-boot.ps1 -Target '<手机 HDC 标识>' -Lean` 交叉核对主窗口、SpringBoard 里程碑和原生帧记录。对已运行的会话改用 `-Observe`。增加 `-RequireStartup -MinFrames 2` 可同时要求 SpringBoard 启动完成通知和后续画面。桌面内容和触摸仍需单独核对。加 `-StopAfter` 时，脚本还会核对返回启动页及该应用 UID 下只余原宿主进程。
 
 ### 目录与诊断
 
@@ -23,7 +32,13 @@ Windows 主机使用 PowerShell 7、DevEco Studio 及其本地 SDK、Git、Pytho
 - 手机上的 `orchard-runtime/24B156` 仅位于本应用的 files 目录。`firmware` 放输入，`.staging` 是安装器专用的未发布工作区，`system/root` 为已安装的系统目录。来宾磁盘是独立的稀疏文件，不映射宿主物理分区。
 - 诊断和按需绑定优先使用安装卷的 Cryptex，安装卷损坏时直接报错。旧版 `root` 是可选的精简环境。`scripts/sync-runtime.ps1` 用于从已有提取目录同步 84 个诊断输入，不是完整安装的必选步骤。原版固件与开发日志不随项目发布。
 - `-RequireRuntime` 检查诊断输入。`-RequireOriginal` 保留早期 AbilityKit 子进程及原始地址区间的严格对照，当前 PLR-AL30 在这两项不满足原始条件。原生 ARM64 样本单独校验退出码 42。调用原生系统入口时不运行解释器。
-- 采用独立私有仓库，使用固定版本、补丁与上游源代码链接追溯开发。项目源代码授权见仓库许可证。第三方源文件与构建产物保留原许可。
+## 许可与上游
+
+OrchardLab 的项目代码采用 [GNU 通用公共许可证第 3 版](LICENSE)或你选择的任何后续版本（`GPL-3.0-or-later`），与 [iDroid 的许可](https://github.com/tiann/iDroid#license)一致。代码按现状提供，不附带任何担保。第三方代码和素材保留各自的版权与许可。
+
+- 原生内核来自 [iDroid a749a5a](https://github.com/tiann/iDroid/tree/a749a5a11c5b209576969e65f9df2eae7563145c)，鸿蒙适配来自[鸿果 998bb77](https://github.com/hackeris/honguo/tree/998bb77fae1959bb96870bdf267e7063dd0788de)。[版本校验脚本](scripts/prepare-native.ps1)按顺序重放 64 份移植补丁和本项目的[增量](patches)。诊断工程另由 [upstream.lock](upstream.lock) 固定版本。
+- iDroid 的名称和图标受其[商标条款](https://github.com/tiann/iDroid/blob/main/TRADEMARKS.md)约束。OrchardLab 是独立移植，使用自己的名称、图标和应用标识。上游项目与设备厂商没有为本项目背书。
+- 本许可证不授予 Apple 系统镜像、固件或其他第三方专有材料的分发权。
 
 ## 早期验证记录
 

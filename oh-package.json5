@@ -1,1 +1,1 @@
-{ "modelVersion": "6.0.2", "description": "Orchard native phone lab", "dependencies": {} }
+{ "modelVersion": "6.0.2", "description": "Orchard native phone lab", "license": "GPL-3.0-or-later", "dependencies": {} }

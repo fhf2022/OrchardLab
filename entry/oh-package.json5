@@ -1,5 +1,6 @@
 {
   "name": "entry",
+  "license": "GPL-3.0-or-later",
   "version": "1.0.0",
   "dependencies": { "liborchard.so": "file:./src/main/cpp/types/liborchard" }
 }
