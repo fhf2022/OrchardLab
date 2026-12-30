@@ -12,9 +12,12 @@ add_subdirectory("${ROOT}/vendor/idroid" kernel)
 target_sources(ikernel PRIVATE probe.cpp runtime/mapping.cpp runtime/cache.cpp runtime/image.cpp runtime/boot.cpp
     runtime/trie.cpp runtime/chains.cpp runtime/resolver.cpp
     runtime/slides.cpp
+    runtime/relocation.cpp
     runtime/diagnostics.cpp)
 # The debug package also walks all v5 chains in the optional local runtime.
 set_source_files_properties(runtime/slides.cpp TARGET_DIRECTORY ikernel PROPERTIES COMPILE_OPTIONS "-O2")
+# Callers require HWCAP_PACA before entering this translation unit.
+set_source_files_properties(runtime/relocation.cpp TARGET_DIRECTORY ikernel PROPERTIES COMPILE_OPTIONS "-O2;-march=armv8.3-a")
 # Compile only our small freestanding fixture. No Apple SDK, firmware or device tools.
 get_filename_component(LLVM_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)
 find_program(FIXTURE_CC clang HINTS "${LLVM_BIN}" NO_DEFAULT_PATH REQUIRED)

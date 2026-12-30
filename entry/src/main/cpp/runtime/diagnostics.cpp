@@ -2,6 +2,8 @@
 #include "diagnostics.h"
 #include "boot.h"
 #include "slides.h"
+#include <sys/auxv.h>
+#include <asm/hwcap.h>
 #include "../layout.h"
 #include "vm.h"
 #include <cerrno>
@@ -83,6 +85,20 @@ std::vector<std::string> inspect()
         check("slidelaunch", scanned && stats.selectedAuth && stats.selectedPointers > stats.selectedAuth,
             to_string(stats.selectedPages) + " pages · " + to_string(stats.selectedPointers) + " sites · " +
             to_string(stats.selectedAuth) + " auth");
+        const bool hardware = getauxval(AT_HWCAP) & HWCAP_PACA;
+        Relocations placed, pages;
+        const bool staged = scanned && hardware &&
+            placed.apply(cache, boot.memory, boot.loader.image, boot.pc - boot.loader.image.entry, loader, {}) &&
+            placed.apply(cache, boot.memory, exe, 0, main, result);
+        check("fiximage", staged && placed.updated == 4304 && placed.authenticated == 1956 &&
+            placed.deferred != 0, to_string(placed.updated) + " private · " +
+            to_string(placed.authenticated) + " auth · " + to_string(placed.deferred) + " stub sites");
+        const bool fixed = staged && slides.materialize(pages);
+        check("fixcache", fixed && pages.updated == stats.selectedPointers &&
+            pages.authenticated == stats.selectedAuth, to_string(pages.updated) + " private · " +
+            to_string(pages.authenticated) + " auth");
+        check("fixauth", fixed && placed.signedCode && placed.signedData && pages.signedCode &&
+            pages.signedData, "IA + DA · " + to_string(placed.authenticated + pages.authenticated));
     }
     cache.images.clear();
     check("cachefree", cache.memory.clear() &&

@@ -86,6 +86,22 @@ bool Slides::scan(const SlideTable& table)
     return true;
 }
 
+bool Slides::materialize(Relocations& output) const
+{
+    if (!stats.selectedPages || stats.selectedOutside) return false;
+    for (const auto& table : cache.slides) {
+        const auto firstPage = (table.address - kSharedRegionBase) / kPage;
+        const Bytes h{table.info.data(), table.info.size()};
+        for (uint32_t i = 0; i < h.u32(8); ++i) {
+            if (!(pageFlags[firstPage + i] & selected)) continue;
+            auto start = h.u16(24 + 2 * i);
+            if (start != 0xffff && !output.cachePage(cache, table.address + uint64_t(i) * kPage, start))
+                return false;
+        }
+    }
+    return output.updated == stats.selectedPointers && output.authenticated == stats.selectedAuth;
+}
+
 bool Slides::inspect(const Resolver& graph, const Image& dyld)
 {
     pageFlags.resize(cache.size / kPage);

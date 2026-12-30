@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "resolver.h"
+#include "relocation.h"
 
 namespace orchard::runtime {
 struct SlideStats {
@@ -18,6 +18,7 @@ class Slides {
 public:
     SlideStats stats;
     explicit Slides(const Cache& cache) : cache(cache) {}
+    bool materialize(Relocations& pages) const;
     bool inspect(const Resolver& graph, const Image& dyld);
 };
 }
