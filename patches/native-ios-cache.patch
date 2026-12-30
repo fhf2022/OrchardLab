@@ -113,15 +113,19 @@ index db09f24..5a42762 100644
                                               g_cache.base, g_cache.size))
              fatal("cache relocation %s: %s", g_wr_files[f], strerror(e));
 diff --git a/kernel/main.cpp b/kernel/main.cpp
-index cb7d4c5..224d1ac 100644
+index cb7d4c5..71c72e8 100644
 --- a/kernel/main.cpp
 +++ b/kernel/main.cpp
-@@ -433,7 +433,7 @@ int main(int argc, char** argv) {
+@@ -433,7 +433,11 @@ int main(int argc, char** argv) {
    vm::reserve_all();
  #ifdef __OHOS__
    honguo::traceFootprint("reserve");
 -  honguo::cache_image::enabled = identity::mac() && !scratch;
-+  honguo::cache_image::enabled = (identity::mac() && !scratch) || (identity::phone() && first_pid == 1);
++  // Both PID 1 and fwprep's stand-alone formatter use the real iPhone cache.
++  // The test fixture has no real cache. Keep its original control path.
++  if (identity::phone()) honguo::cache::regularLimit = vm::guest_hi();
++  honguo::cache_image::enabled = (identity::mac() && !scratch) ||
++      (identity::phone() && (first_pid == 1 || !strcmp(program, "/sbin/newfs_apfs")));
  #endif
    if (wait_battery || wait_wifi) {
      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);

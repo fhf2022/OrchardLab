@@ -2,9 +2,31 @@
 
 在鸿蒙手机上研究 iOS 用户空间的兼容性。工程以原生 HAP、ArkTS、HarmonyOS Native SDK 和 C++20 实现，基于 [tiann/iDroid](https://github.com/tiann/iDroid) 的用户态内核。仅使用原生鸿蒙进程，不依赖 Android 兼容容器。
 
-[技术选择与公开项目对比](docs/port.md) · [手机验证记录](docs/phone.md)
+[原生启动与补丁对照](docs/honguo.md) · [技术选择与参考项目](docs/port.md) · [手机验证记录](docs/phone.md)
 
-**当前可验证的结果**　在 PLR-AL30 真机执行两个随 HAP 签名的 iOS ARM64 程序。进入“加法绘图”可修改两个整数，进入“上游 hello.c”可修改程序名，查看两个进程写出的原始文本。已验证自编绘图库、来宾栈、Mach 消息、BSD 时间与进程服务、标准输出以及原生画面。尚未启动 iOS 固件，也没有通用 IPA 加载功能。
+**当前主线**  在 PLR-AL30 的签名调试 HAP 中，通过鸿果的原生会话调用 iDroid 用户态内核。使用 iPhone14,7、iOS 27.2.1、24B156 的原始 dyld 和 arm64e 共享缓存。手机已在虚拟磁盘完成 newfs_apfs 和系统卷安装。PID 1 launchd 成功启动 fsck、mount、SpringBoard 和 backboardd，显示通道连通。首帧仍待验证。完整桌面、输入和应用启动必须分项验证。没有使用卓易通、Android 容器或 APK。
+
+## 在手机上复现
+
+Windows 主机使用 PowerShell 7、DevEco Studio 及其本地 SDK、Git、Python 3.9+ 和登录 GitHub 的 gh。第一次构建会按哈希在 `out/tools` 准备 Go 1.26.12，并读取与内核提交相同的 iDroid Actions 构建归档。该归档有过期时间。已有且校验一致的 `out/tools/guest.zip` 可以离线复用。仓库不含开发者证书或调试 profile。
+
+1. 执行 `./scripts/prepare.ps1`，在本地配置 DevEco 的手机调试签名。执行 `./scripts/build.ps1`。原生内核版本、鸿果版本、补丁顺序和应用后 Git 树在 `scripts/prepare-native.ps1` 中校验。
+2. 执行 `./scripts/test-phone.ps1 -Target '<手机 HDC 标识>'`。脚本会检查机型类别、安装本项目的签名调试包并运行诊断。如将目标标识保存在忽略跟踪的 `out/phone.local`，后续可以省略参数。
+3. 执行 `python -B scripts/fetch-phone.py`。通过上游下载器解析苹果固件的 ZIP 目录，只在用户 Downloads 下的 `OrchardLab/members-24B156` 写入四个所需组件。已存在的不同文件会保留并报错。
+4. 执行 `./scripts/sync-firmware.ps1 -Target '<手机 HDC 标识>'`。核对每个组件的 SHA-256。点“检查卷”验证设备树和 OS 卷首块，点“安装系统”运行原版 fwprep。第一次安装需要联网，HAP 只声明普通联网权限。安装期间请保留当前应用和 HDC 连接。
+5. 点“启动系统”进入原生会话。停止按钮只停止来宾。显示服务连接、收到图像和进入桌面是三个独立状态。屏幕内容和输入实测决定是否通过桌面验收。
+
+### 目录与诊断
+
+- `out/native-src` 为固定版本的鸿果和 iDroid 工作副本。Go 编译器、模块、编译缓存和中间产物不进入 Git。日常构建不需要在系统上安装专用 Go 或 WSL。
+- 手机上的 `orchard-runtime/24B156` 仅位于本应用的 files 目录。`firmware` 放输入，`.staging` 是安装器专用的未发布工作区，`system/root` 为已安装的系统目录。来宾磁盘是独立的稀疏文件，不映射宿主物理分区。
+- 旧版 `root` 是可选的精简环境。`scripts/sync-runtime.ps1` 用于从已有提取目录同步 84 个诊断输入，不是完整安装的必选步骤。原版固件与开发日志不随项目发布。
+- `-RequireRuntime` 检查诊断输入。`-RequireOriginal` 保留早期 AbilityKit 子进程及原始地址区间的严格对照，当前 PLR-AL30 在这两项不满足原始条件。原生 ARM64 样本单独校验退出码 42。调用原生系统入口时不运行解释器。
+- 采用独立私有仓库，使用固定版本、补丁与上游源代码链接追溯开发。项目源代码授权见仓库许可证。第三方源文件与构建产物保留原许可。
+
+## 早期验证记录
+
+以下各段记录对应阶段的历史结果。P0 到 P13 建立诊断工程和可交互样本。P14 到 P27 使用真实 dyld 和共享缓存逐项检查映射、重定位、绑定、线程启动和 libSystem 入口，详见[手机记录](docs/phone.md)。
 
 ## P0 · 交叉编译
 

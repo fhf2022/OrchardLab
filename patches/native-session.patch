@@ -113,3 +113,32 @@ index a26e539..f9171f6 100644
              const auto now = Clock::now();
              error = desktopMemory(monitor, report, &log, now >= nextTrace);
              if (now >= nextTrace) nextTrace = now + std::chrono::seconds(1);
+diff --git a/app/ports/idroid/ohos/cache_rebase.h b/app/ports/idroid/ohos/cache_rebase.h
+index 06b48e6..3332252 100644
+--- a/app/ports/idroid/ohos/cache_rebase.h
++++ b/app/ports/idroid/ohos/cache_rebase.h
+@@ -13,6 +13,10 @@
+ 
+ namespace honguo::cache {
+ 
++// Original iPhone v5 regular entries can represent a value beyond the
++// image extent. Only the phone loader sets this bound, before paging starts.
++inline uint64_t regularLimit = 0;
++
+ // dyld_cache_format.h (slide info v5) and fixup-chains.h describe the on-disk ABI.
+ // Access on-disk fields using memcpy, including potentially unaligned pointers.
+ template <class T> inline T field(const uint8_t *bytes)
+@@ -65,7 +69,12 @@ inline int relocatePages(uint8_t *mapping, uintptr_t address, uint32_t first, ui
+             auto *slot = mapping + static_cast<size_t>(page) * pageSize + offset;
+             const uint64_t item = field<uint64_t>(slot);
+             const uint64_t target = item & ((1ULL << 34) - 1);
+-            if (target >= regionSize) return ENOEXEC;
++            if (target >= regionSize) {
++                // dyld v5 adds the runtimeOffset without dereferencing the result.
++                // Keep the stricter cache-only bound for authenticated pointers.
++                if ((item >> 63) || ((item >> 42) & 0x3ff) || base >= regularLimit ||
++                    target >= regularLimit - base) return ENOEXEC;
++            }
+             uint64_t value = base + target;
+             if (item >> 63) {
+                 const uint64_t diversity = (item >> 34) & 0xffff;

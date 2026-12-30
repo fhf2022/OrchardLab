@@ -93,8 +93,21 @@ int phoneEntry(int argc, char** argv)
             struct stat st{};
             if (lstat(root.c_str(), &st) || !S_ISDIR(st.st_mode) ||
                 access((root + (format ? "/sbin/newfs_apfs" : "/.system-volume")).c_str(), R_OK)) return 124;
-            if (format && (lstat((home + "/disks/disk0s1").c_str(), &st) ||
-                !S_ISREG(st.st_mode) || st.st_size != (128LL << 30) || st.st_blocks != 0)) return 124;
+            if (format) {
+                // An empty sparse file can have allocated metadata on this
+                // filesystem. Only fwprep's private, blank image is eligible.
+                const int folder = open((home + "/disks").c_str(), O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
+                if (folder < 0) return 124;
+                const int disk = openat(folder, "disk0s1", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+                close(folder);
+                if (disk < 0) return 124;
+                char page[4096], zeros[sizeof page]{};
+                bool blank = !fstat(disk, &st) && S_ISREG(st.st_mode) && st.st_nlink == 1 &&
+                    st.st_size == (128LL << 30) && pread(disk, page, sizeof page, 0) == sizeof page &&
+                    !memcmp(page, zeros, sizeof page);
+                close(disk);
+                if (!blank) return 124;
+            }
         } else if (!bootFiles(root)) {
             dprintf(2, "orchard-root errno=%d\n", errno);
             return 124;

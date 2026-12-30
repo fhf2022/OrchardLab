@@ -15,6 +15,8 @@ import (
 	"runtime/debug"
 	"strings"
 	"syscall"
+
+	"github.com/blacktop/go-plist"
 )
 
 const orchardKernel = "@orchard/embedded"
@@ -36,14 +38,33 @@ func orchardCheck(root string) error {
 			return fmt.Errorf("volume entry missing %s", name)
 		}
 	}
-	id, err := os.ReadFile(filepath.Join(root, "System/Library/Caches/idroid/identity"))
+	// The default iPhone has no identity override (see writeIdentity).
+	// Read the preserved tree and the actual OS metadata instead.
+	dir := filepath.Join(root, registryDir)
+	if _, err := os.Lstat(filepath.Join(dir, identityFile)); !os.IsNotExist(err) {
+		return errors.New("unexpected identity override")
+	}
+	dt, _, err := readDeviceTree(filepath.Join(dir, registryTree))
 	if err != nil {
 		return err
 	}
-	for _, k := range []string{"machine=" + phoneDevice, "os_version=27.2.1", "os_build=24B156"} {
-		if !strings.Contains("\n"+string(id)+"\n", "\n"+k+"\n") {
-			return fmt.Errorf("unexpected identity %s", strings.SplitN(k, "=", 2)[0])
-		}
+	m, ok := dt.prop("model")
+	if !ok || cstr(m) != phoneModel {
+		return errors.New("unexpected firmware device")
+	}
+	b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist"))
+	if err != nil {
+		return err
+	}
+	var version struct {
+		ProductVersion      string
+		ProductBuildVersion string
+	}
+	if _, err = plist.Unmarshal(b, &version); err != nil {
+		return err
+	}
+	if version.ProductVersion != "27.2.1" || version.ProductBuildVersion != "24B156" {
+		return errors.New("unexpected identity version")
 	}
 	return nil
 }

@@ -29,14 +29,15 @@
 
 P13 可以执行上游未修改的 [hello.c](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/tests/guest/hello.c)。使用 iOS ARM64 目标编译原文件，采用工程自己的精简 printf 和系统服务接口。执行前从随包的 Mach-O 数据核对代码、导入、入口及只读字符串，实际调用 HAP 签名范围内的函数。应用不会把任意输入文件转换为可执行代码。
 
-上游[正常启动流程](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/docs/architecture.md#core-design)还需要系统动态链接器、共享缓存、系统库、线程环境、完整的系统调用路径和长期运行的进程树。现有适配层只认识预先编译的少量导入，无法直接启动 launchd。原始连续地址冲突已找到适合样本的较小区间，系统级共享缓存能否适应该区间还需独立验证。
+P14 至 P27 在手机上使用真实固件检查了 82 个缓存文件、707 个 launchd 导入和 dyld 的实际绑定结果。这些解释器测试保留为定位工具。它们能用确定的检查点缩小错误范围，但每个指令和每个模拟接口都要维护，无法代表长期运行的原生进程树。
 
-下一阶段的优先项是确认目标设备上受支持的程序装载路径和真实系统库所需的 ABI。仅有一条通过认证返回的指令序列，不能推导出完整的 arm64e 支持。在确认这些条件前，下载固件无法让目前的 HAP 直接启动 iOS。
+P28 改用[鸿果的鸿蒙原生移植](honguo.md)和它锁定的 iDroid 提交。手机原生进程已执行真实的 launchd、fsck 和 mount。保留宿主进程的映射，其余地址由来宾内核管理。原版系统动态链接器和共享缓存能在实测区间内工作。Arm64e 的全部 ABI、系统服务稳定性和图形交互还要分别验收。
 
 ## 公开项目的证据范围
 
 | 参考 | 仓库能支持的判断 |
 | --- | --- |
+| [鸿果](https://github.com/hackeris/honguo/tree/998bb77fae1959bb96870bdf267e7063dd0788de/app/ports/idroid) | 使用 iDroid 执行 macOS，有 SLG-W10 平板的验收记录。工程直接接入该版本的 64 个补丁、进程管理、安装器适配和面板。 |
 | [vrmaurice/idroid-harmonyos](https://github.com/vrmaurice/idroid-harmonyos/blob/ee58e35a09f089926aec0085e8a3357d52b03058/README.zh-CN.md) | 作者报告在手机上启动，构建产物为 APK，依赖卓易通。此路线已排除。 |
 | [StormDAmon/iDroid-ohos](https://github.com/StormDAmon/iDroid-ohos/blob/6dd8c278b21898575e035bd7aa7b62002ef5cbf4/docs/ohos-pc-local-findings.md) | 记录了鸿蒙 PC 上的系统能力测试，设备与应用进程模型不同。 |
 | [SukairaDev/iDroid-HarmonyOS](https://github.com/SukairaDev/iDroid-HarmonyOS/tree/f38ce992765a9459744ba4e0208991e39054edd3) | 所查版本含 AndroidManifest 和 APK 构建脚本，未见手机原生 HAP 入口。 |
@@ -47,6 +48,6 @@ P13 可以执行上游未修改的 [hello.c](https://github.com/tiann/iDroid/blo
 
 ## 存储与源码管理
 
-保留独立私有仓库，使用 `upstream.lock` 和补丁复现上游修改，避免重复提交整个上游仓库。应用使用独立名称、包名和图标，遵守[上游名称与图标约定](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/TRADEMARKS.md)。公开参考项目未作为产品依赖。
+保留独立私有仓库，使用 `upstream.lock` 和补丁复现上游修改，避免重复提交整个上游仓库。应用使用独立名称、包名和图标，遵守[上游名称与图标约定](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/TRADEMARKS.md)。原生内核还依赖鸿果版本锁，具体许可沿用各上游文件声明。
 
-当前手机实验只带源码构建的样本。完整固件阶段另计，[上游的 iOS 表格](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/README.md#supported-systems) 给出的量级为下载 11 GB、设备可用存储 50 GB。该数字是 Android 版本的参考值。本阶段没有下载固件，也不需要在电脑上预留同等空间。
+24B156 的四个安装输入共 10,821,355,888 字节，保存在用户 Downloads 中。传输时手机上也要保存输入。系统卷与缓存解包后另占空间。旧版精简环境的 84 个输入约 5.82 GiB，可以独立核对 SHA-256。稀疏磁盘的逻辑容量不等于实际占用。
