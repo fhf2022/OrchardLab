@@ -2,7 +2,7 @@
 import orchard from 'liborchard.so';
 import { deviceInfo } from '@kit.BasicServicesKit';
 
-const runtimeKeys: string[] = ['runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree', 'dyld', 'launchd', 'linkdeps', 'chained', 'fixups', 'linkgraph', 'resolve', 'linkexports', 'linkscope', 'slidepages', 'slidechains', 'slideguard', 'slidelaunch', 'fiximage', 'fixcache', 'fixauth', 'dynamicguest', 'dynamiclibs', 'dynamicguard', 'dynamicbind', 'linkselect'];
+const runtimeKeys: string[] = ['runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree', 'dyld', 'launchd', 'linkdeps', 'chained', 'fixups', 'linkgraph', 'resolve', 'linkexports', 'linkscope', 'slidepages', 'slidechains', 'slideguard', 'slidelaunch', 'fiximage', 'fixcache', 'fixauth', 'dynamicguest', 'dynamiclibs', 'dynamicguard', 'dynamicbind', 'linkselect', 'dynamickernel', 'dynamicpid'];
 const labels: Map<string, string> = new Map<string, string>([
   ['support', 'AbilityKit 子进程能力查询'], ['library', '当前进程加载核心库'],
   ['image', '主程序地址预留'], ['stack', '主线程栈地址预留'], ['cache', '共享缓存区抽样'],
@@ -58,6 +58,8 @@ const labels: Map<string, string> = new Map<string, string>([
   ['dynamicguard', '拒绝不完整或错误的绑定信息'],
   ['dynamicbind', '两个进程首次调用与私有绑定表'],
   ['linkselect', '动态解析函数的解释执行与返回地址核对'],
+  ['dynamickernel', '解释缓存内的 getpid 和 write'],
+  ['dynamicpid', '两个进程分别命中 PID 缓存'],
   ['gueststack', '来宾栈与宿主栈切换'],
   ['processes', '来宾进程号与父进程号'], ['unbound', '退出后清除进程映射'],
   ['ports', '独立任务与跨任务发送权'], ['messages', '同名端口隔离与完整接收'],
@@ -126,6 +128,7 @@ struct Index {
   @State status: string = '准备检测';
   @State note: string = '';
   @State ready: boolean = false;
+  @State hasRuntime: boolean = false;
   @State left: string = '17';
   @State right: string = '25';
   @State answer: string = '';
@@ -199,6 +202,7 @@ struct Index {
     this.showingHello = false;
     this.transcript = '';
     this.ready = false;
+    this.hasRuntime = false;
     this.expanded = false;
     this.rows = [];
     this.answer = '';
@@ -227,13 +231,16 @@ struct Index {
       const conflict = controls.some((r: Result) => r.key === 'address');
       this.ready = issues.length === 0 && verified === required.length &&
         (host || child) && (conflict || passed('address'));
+      this.hasRuntime = this.ready && !noImage;
       this.status = this.ready ? `${verified} 项必检通过` : `${verified} / ${required.length} 项通过，请查看明细`;
       this.note = (host ? 'AbilityKit 子进程不可用。' : '') +
         (conflict ? '原定 92 GiB 地址区间有冲突。' : '') +
         (this.ready ? (noImage ? '已验证 POSIX 进程复制和 68 GiB 连续虚拟地址预留。' :
-          '缓存内 4,766 个镜像可读，已找到 launchd 的 707 个导入符号。') : '');
+          '已完成共享缓存映射和 launchd 导入解析。') : '');
       controls.forEach((r: Result) => { r.state = 'control'; });
-      this.rows = issues.concat(controls, items.filter((r: Result) => r.state === 'ok' || r.state === 'info'));
+      const passedRows = items.filter((r: Result) => r.state === 'ok' || r.state === 'info');
+      this.rows = issues.concat(passedRows.filter((r: Result) => runtimeKeys.includes(r.key)),
+        controls, passedRows.filter((r: Result) => !runtimeKeys.includes(r.key)));
       this.expanded = !this.ready;
       this.sampleNote = this.ready ? '' : '检查未通过，暂不能运行样本';
     } catch (_) {
@@ -318,7 +325,8 @@ struct Index {
         .id('hello-output').fontFamily('monospace').fontSize(13).lineHeight(20)
         .fontColor('#D4FF97').backgroundColor('#092C25').width('100%').borderRadius(12)
         .padding(12).copyOption(CopyOptions.LocalDevice)
-      Text('输出中的 libSystem 是上游原文。本次使用自编 printf。')
+      Text(this.hasRuntime ? '共享缓存提供 getpid 和 write。printf 由工程提供。' :
+        '未导入固件。当前使用内置服务和自编 printf。')
         .fontSize(13).lineHeight(20).fontColor('#D4E9DD')
       Button(this.computing ? '正在运行…' : '运行 hello.c')
         .id('hello-run').enabled(this.ready && this.validName() && !this.computing)
@@ -340,6 +348,32 @@ struct Index {
         this.calculator()
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(19).borderRadius(22).backgroundColor('#123D34')
+  }
+
+  @Builder
+  metric(value: string, name: string) {
+    Column({ space: 4 }) {
+      Text(value).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#133D33')
+      Text(name).fontSize(12).fontColor('#496659')
+    }.layoutWeight(1)
+  }
+
+  @Builder
+  runtimeSummary() {
+    Column({ space: 15 }) {
+      Row() {
+        Text('动态链接与共享缓存').fontSize(16).fontWeight(FontWeight.Bold).fontColor('#123D34')
+        Blank()
+        Text('24B156').fontSize(12).fontColor('#376954')
+      }.width('100%')
+      Row() {
+        this.metric('82', '缓存文件')
+        Divider().vertical(true).height(31).color('#CADFD4')
+        this.metric('4,766', '镜像索引')
+        Divider().vertical(true).height(31).color('#CADFD4')
+        this.metric('707 / 707', '已解析导入')
+      }.width('100%')
+    }.id('runtime-summary').backgroundColor('#E5F1E9').width('100%').padding(16).borderRadius(18)
   }
 
   @Builder
@@ -375,11 +409,14 @@ struct Index {
           Row() {
             Text('果园实验室').fontColor('#133D33').fontSize(26).fontWeight(FontWeight.Bold)
             Blank()
-            Text('P20').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+            Text('P21').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
           }.width('100%')
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}  ·  原生 HAP`)
             .fontSize(14).fontColor('#536963')
           this.sample()
+          if (this.hasRuntime) {
+            this.runtimeSummary()
+          }
           Column({ space: 10 }) {
             Row({ space: 10 }) {
               Row().width(9).height(9).borderRadius(5)
@@ -407,7 +444,7 @@ struct Index {
             }
           }.width('100%').alignItems(HorizontalAlign.Start).backgroundColor(Color.White)
             .borderRadius(20).padding({ left: 18, right: 18, top: 18, bottom: 10 })
-          Text('只执行随 HAP 签名的 iOS ARM64 样本。尚未启动完整 iOS 或加载第三方 IPA。')
+          Text('自编程序随 HAP 签名。固件中的部分指令由解释器读取。尚未启动 iOS 或运行第三方 IPA。')
             .fontSize(13).lineHeight(21).fontColor('#536963')
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 22, bottom: 16 })
       }.layoutWeight(1).scrollBar(BarState.Off)

@@ -131,16 +131,16 @@ bool LazyGuest::prepare(int directory, GuestLaunch& launch, LazyCheck& check)
     check.invalid = rejectMalformed(image);
     Resolver resolver(cache);
     if (!check.invalid || !cache.load(directory) || !resolver.load(image)) return false;
-    auto comesFrom = [&](const Record& item, std::string_view provider) {
-        Symbol symbol;
+    auto comesFrom = [&](const Record& item, std::string_view provider, Symbol& symbol) {
         return resolver.lookup(systemLibrary, item.name, symbol) == Match::Found &&
             symbol.depth && !symbol.resolver && symbol.provider == cache.lookup(provider) &&
             cache.memory.view(symbol.address, 4, 5);
     };
-    if (!comesFrom(plan.got, "/usr/lib/system/libdyld.dylib")) return false;
+    Symbol binder, symbols[helloImports];
+    if (!comesFrom(plan.got, "/usr/lib/system/libdyld.dylib", binder)) return false;
     for (unsigned i = 0; i < helloImports; ++i) {
         auto& ref = plan.lazy[i];
-        if (!comesFrom(ref, kernel)) return false;
+        if (!comesFrom(ref, kernel, symbols[i])) return false;
         const auto helper = image.at(ref.address, 8).u64(0);
         if (helper < image.entry || helper > image.entry + kPage - 12 || (helper & 3) ||
             image.at(helper + 8, 4).u32(0) != ref.streamOffset) return false;
@@ -148,6 +148,10 @@ bool LazyGuest::prepare(int directory, GuestLaunch& launch, LazyCheck& check)
         launch.offsets[i] = ref.streamOffset;
         launch.imports[i] = ref.name == "_getpid" ? GuestImport::Pid : GuestImport::Write;
     }
+    auto lib = resolver.libraries().find(symbols[0].provider);
+    if (lib == resolver.libraries().end() ||
+        !functions.bind(cache.memory, lib->second, symbols[0].address, symbols[1].address)) return false;
+    launch.functions = &functions;
     check.providers = true;
     // The only executable endpoints are static, hidden symbols of this HAP.
     // Each child's first call goes through its own COW lazy pointer table.

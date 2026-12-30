@@ -56,7 +56,12 @@ struct SparseResult {
 };
 SparseResult inspectSparse();
 
+namespace runtime { struct KernelExports; }
+struct KernelStats {
+    unsigned steps = 0, traps = 0, hits = 0;
+};
 struct WorkerResult {
+    KernelStats kernel;
     bool arena = false;
     bool ports = false;
     bool processes = false;
@@ -95,6 +100,7 @@ struct HelloSession {
     const char* path(unsigned i) const { return apple[i] + sizeof("executable_path=") - 1; }
 };
 struct LazyCheck {
+    KernelStats kernel;
     bool present = false, metadata = false, providers = false, invalid = false, isolated = false;
 };
 struct GuestLaunch {
@@ -104,6 +110,7 @@ struct GuestLaunch {
     GuestImport imports[importCount]{};
     bool interactive = false;
     HelloSession* hello = nullptr;
+    const runtime::KernelExports* functions = nullptr;
     bool lazy = false;
     uintptr_t offsets[helloImports]{};
     unsigned rounds = 1;

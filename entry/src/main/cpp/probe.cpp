@@ -175,6 +175,9 @@ void addressSpace(const Report& r)
             r.check("dynamiclibs", lazy.providers, 0, "libdyld + libsystem_kernel");
             r.check("dynamicguard", lazy.invalid, 0, "4 / 4");
             r.check("dynamicbind", lazy.isolated, 0, "2 × 2 · COW");
+            r.sendLine(std::string(lazy.kernel.traps == 4 ? "ok" : "fail") + "|dynamickernel|" +
+                std::to_string(lazy.kernel.steps) + " A64 · " + std::to_string(lazy.kernel.traps) + " SVC");
+            r.check("dynamicpid", lazy.kernel.hits == 2, 0, "2 / 2");
         }
         r.check("interactive", orchard::runSum("9999", "9999") == 19998 &&
             orchard::runSum("0", "0000") == 0 && orchard::runSum("11111", "0") == -1 &&

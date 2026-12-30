@@ -445,6 +445,7 @@ static size_t runHello(const char* name, std::string* transcript, LazyCheck* che
         if (!matchesNative(code, entry, orchard_hello_end, reinterpret_cast<uintptr_t>(entry))) return 0;
     }
     const auto r = runWorkers(false, launch);
+    if (check) check->kernel = r.kernel;
     if (r.error || !r.isolated || !r.reaped || !r.released || !r.recycled || !r.processes || !r.unbound ||
         !r.rightsReleased || r.identities != 2 || r.lines != 2 || r.imports != 4 || r.stackCalls != 4 ||
         r.messages != 4 || r.replies != 4 || r.retries != 4) return 0;

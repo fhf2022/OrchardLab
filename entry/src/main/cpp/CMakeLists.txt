@@ -15,6 +15,7 @@ target_sources(ikernel PRIVATE probe.cpp runtime/mapping.cpp runtime/cache.cpp r
     runtime/relocation.cpp
     runtime/lazy.cpp
     runtime/selector.cpp
+    runtime/kernel_calls.cpp
     runtime/diagnostics.cpp)
 # The debug package also walks all v5 chains in the optional local runtime.
 set_source_files_properties(runtime/slides.cpp TARGET_DIRECTORY ikernel PROPERTIES COMPILE_OPTIONS "-O2")

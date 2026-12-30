@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "direct.h"
+#include "runtime/kernel_calls.h"
 #include "guest-abi.h"
 #include "surfaces.h"
 #include "iosurface.h"
@@ -63,6 +64,7 @@ struct Packet {
 // Each endpoint owns the packet until it publishes its next turn. The Unix
 // socket carries only a 32-bit notification, never registers or guest bytes.
 struct Slot {
+    KernelStats kernel;
     std::atomic<uint32_t> turn{0};
     Packet packet{};
     GuestFrame* frame = nullptr;
@@ -136,6 +138,8 @@ struct GuestApi {
     uintptr_t entrySp;
     uintptr_t lazyOffset[helloImports];
     uintptr_t lazyHits;
+    const runtime::KernelExports* functions;
+    runtime::KernelState kernel;
 };
 static_assert(offsetof(GuestApi, lazyOffset) == 80 && offsetof(GuestApi, lazyHits) == 96);
 static_assert(offsetof(GuestApi, hostSp) == 56 && offsetof(GuestApi, guestSp) == 64);
@@ -230,6 +234,19 @@ long writeOutput(int fd, const void* buffer, unsigned long size)
     exchangeCall(&call, &line);
     return (call.flags & (1ull << 29)) || call.x0 != size ? -1 : static_cast<long>(size);
 }
+int systemPid()
+{
+    auto& api = *currentApi;
+    const int first = api.kernel.pid(*api.functions, readPid);
+    if (first <= 0 || api.kernel.pid(*api.functions, readPid) != first || api.kernel.hits != 1) return -1;
+    return first;
+}
+long systemWrite(int fd, const void* data, unsigned long size)
+{
+    auto& api = *currentApi;
+    return api.kernel.write(*api.functions, fd, data, size, writeOutput);
+}
+
 GuestFrame* clientFrame() { return onHost() ? currentSlot->frame : nullptr; }
 static_assert(sizeof(GuestTime) == 16 && sizeof(GuestTimebase) == 8);
 extern "C" int orchard_enter_main(uintptr_t, GuestApi*);
@@ -256,6 +273,8 @@ int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input =
     GuestApi imports{};
     imports.entrySp = sp;
     if (launch.lazy) {
+        if (!launch.functions) return -2;
+        imports.functions = launch.functions;
         imports.lazyOffset[0] = launch.offsets[0];
         imports.lazyOffset[1] = launch.offsets[1];
     }
@@ -263,9 +282,9 @@ int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input =
         switch (launch.imports[i]) {
             case GuestImport::Clock: imports.slots[i] = reinterpret_cast<uintptr_t>(&readClock); break;
             case GuestImport::Scale: imports.slots[i] = reinterpret_cast<uintptr_t>(&readScale); break;
-            case GuestImport::Pid: imports.slots[i] = reinterpret_cast<uintptr_t>(&readPid); break;
+            case GuestImport::Pid: imports.slots[i] = reinterpret_cast<uintptr_t>(launch.lazy ? &systemPid : &readPid); break;
             case GuestImport::Parent: imports.slots[i] = reinterpret_cast<uintptr_t>(&readParent); break;
-            case GuestImport::Write: imports.slots[i] = reinterpret_cast<uintptr_t>(&writeOutput); break;
+            case GuestImport::Write: imports.slots[i] = reinterpret_cast<uintptr_t>(launch.lazy ? &systemWrite : &writeOutput); break;
             case GuestImport::Draw: imports.slots[i] = reinterpret_cast<uintptr_t>(&orchard_draw); break;
             case GuestImport::Frame: imports.slots[i] = reinterpret_cast<uintptr_t>(&clientFrame); break;
         }
@@ -275,7 +294,11 @@ int enterMain(const GuestLaunch& launch, unsigned index, const Operands* input =
     const int result = launch.lazy ? orchard_enter_dynamic(sp, &imports) :
         launch.hello ? orchard_enter_hello(sp, &imports) : orchard_enter_main(sp, &imports);
     currentApi = nullptr;
-    if (launch.lazy && (imports.lazyHits != helloImports ||
+    if (launch.lazy) {
+        const auto& traced = imports.kernel;
+        currentSlot->kernel = {traced.steps, traced.traps, traced.hits};
+    }
+    if (launch.lazy && (imports.kernel.traps != 2 || imports.kernel.hits != 1 || imports.lazyHits != helloImports ||
         orchard_lazy_table[0] != reinterpret_cast<uintptr_t>(&orchard_lazy_pid) ||
         orchard_lazy_table[1] != reinterpret_cast<uintptr_t>(&orchard_lazy_write))) return -2;
     return localSp() == before ? result : -2;
@@ -563,6 +586,9 @@ WorkerResult runWorkers(bool earlyExit, const GuestLaunch& launch, GuestFrame* f
     memcpy(data, &saved, sizeof saved);
     *tag = 0;
     for (auto& w : workers) {
+        result.kernel.steps += w.slot->kernel.steps;
+        result.kernel.traps += w.slot->kernel.traps;
+        result.kernel.hits += w.slot->kernel.hits;
         w.slot->~Slot();
         idroid::shm::free(w.slot);
     }
