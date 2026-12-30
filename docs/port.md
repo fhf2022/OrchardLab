@@ -18,7 +18,7 @@
 
 平行窗的[设备清单](https://github.com/hackeris/ParallelWin/blob/a7711ff9b27ffa3bc89aa28766fc5b536a3d7389/entry/src/main/module.json5#L6)列出平板和二合一设备。手机实验从这些实现里借鉴了服务分发、进程通信和提交画面的设计。实际的 iOS 服务由本项目适配的 iDroid 核心提供。
 
-| 机制 | 平行窗 | OrchardLab 的真机结果 |
+| 机制 | 平行窗 | OrchardLab 早期样本结果（P1 至 P13） |
 | --- | --- | --- |
 | 进程 | [通过 AbilityKit 创建原生子进程](https://github.com/hackeris/ParallelWin/blob/a7711ff9b27ffa3bc89aa28766fc5b536a3d7389/native/host/application.cpp#L84-L95) | 该接口在本机关闭。使用 POSIX fork 和 waitpid 管理两个短时工作进程，映射到 iDroid 进程表。未验证长期后台运行 |
 | 系统服务 | [选择可直接进入 NT 分发器的调用](https://github.com/hackeris/ParallelWin/blob/a7711ff9b27ffa3bc89aa28766fc5b536a3d7389/patches/0042-native-arm64-service-dispatch.patch) | 用受限的已签名适配函数向 iDroid 传递寄存器帧，执行 BSD 时间、身份、标准输出和 Mach 时基服务 |
@@ -31,7 +31,7 @@ P13 可以执行上游未修改的 [hello.c](https://github.com/tiann/iDroid/blo
 
 P14 至 P27 在手机上使用真实固件检查了 82 个缓存文件、707 个 launchd 导入和 dyld 的实际绑定结果。这些解释器测试保留为定位工具。它们能用确定的检查点缩小错误范围，但每个指令和每个模拟接口都要维护，无法代表长期运行的原生进程树。
 
-P28 改用[鸿果的鸿蒙原生移植](honguo.md)和它锁定的 iDroid 提交。手机原生进程已执行真实的 launchd、fsck 和 mount。保留宿主进程的映射，其余地址由来宾内核管理。原版系统动态链接器和共享缓存能在实测区间内工作。Arm64e 的全部 ABI、系统服务稳定性和图形交互还要分别验收。
+P28 改用[鸿果的鸿蒙原生移植](honguo.md)和它锁定的 iDroid 提交。手机原生进程已执行真实的 launchd、fsck 和 mount。保留宿主进程的映射，其余地址由来宾内核管理。原版系统动态链接器和共享缓存能在实测区间内工作。精简配置已在同一台手机上启动 SpringBoard 并用触摸进入“设置 → 通用 → 关于本机”。桌面和触摸使用真实 iOS 显示服务与 CPU 合成。该结果不覆盖所有 arm64e ABI、Metal 加速或后台运行稳定性。
 
 ## 公开项目的证据范围
 
@@ -50,4 +50,4 @@ P28 改用[鸿果的鸿蒙原生移植](honguo.md)和它锁定的 iDroid 提交�
 
 保留独立私有仓库，使用 `upstream.lock` 和补丁复现上游修改，避免重复提交整个上游仓库。应用使用独立名称、包名和图标，遵守[上游名称与图标约定](https://github.com/tiann/iDroid/blob/0aeaf78132070154a90404559d60b801a3abaa22/TRADEMARKS.md)。原生内核还依赖鸿果版本锁，具体许可沿用各上游文件声明。
 
-24B156 的四个安装输入共 10,821,355,888 字节，保存在用户 Downloads 中。传输时手机上也要保存输入。系统卷与缓存解包后另占空间。旧版精简环境的 84 个输入约 5.82 GiB，可以独立核对 SHA-256。稀疏磁盘的逻辑容量不等于实际占用。
+24B156 的四个安装输入共 10,821,355,888 字节，保存在用户 Downloads 中。传输时手机上也要保存输入。系统卷与缓存解包后另占空间。已安装系统的手机使用 Cryptex 中现有的缓存，核对来源后可移除重复输入。本次从手机回收约 15.90 GiB，保留电脑上的四个安装组件。旧版精简环境的 84 个输入约 5.82 GiB，可以独立核对 SHA-256。稀疏磁盘的逻辑容量不等于实际占用。

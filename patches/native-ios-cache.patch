@@ -130,7 +130,7 @@ index cb7d4c5..71c72e8 100644
    if (wait_battery || wait_wifi) {
      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
 diff --git a/kernel/proc.cpp b/kernel/proc.cpp
-index ea5c4e6..c0a79d8 100644
+index ea5c4e6..a85f5e2 100644
 --- a/kernel/proc.cpp
 +++ b/kernel/proc.cpp
 @@ -1929,6 +1929,13 @@ static void clear_assumed_identity();
@@ -147,7 +147,45 @@ index ea5c4e6..c0a79d8 100644
      logf("host-exec ms=%llu host=%d guest=%d loadUs=%llu holdUs=%llu setupUs=%llu beforePtKiB=%d ptKiB=%d program=%s",
           enter / 1000, getpid(), self().pid, loaded - exec_start, resumed - loaded, enter - resumed,
           before_pt, honguo::pageTablesKiB(), leaf ? leaf + 1 : resolved);
-@@ -2319,6 +2326,23 @@ int oom_score_adj(const char* path, bool suspended) {
+@@ -2284,6 +2291,37 @@ bool is_early_shed_appex(const char* path) {
+          bundle.find("Complication") != std::string_view::npos;
+ }
+ 
++#if defined(__OHOS__) && defined(HONGUO_DEBUG_FAULTS)
++namespace {
++// Keep roughly three forked application slots below the pressure region
++// observed on the phone. This is a lean profile heuristic, not an OS cap.
++bool phone_table_pressure() {
++  const auto* h = honguo::cache_text::history;
++  return h && h->phoneLean && identity::phone() &&
++         h->phoneTablesKiB.load(std::memory_order_relaxed) >= 310u * 1024;
++}
++
++// News timelines and background controls on 24B156 don't have "Widget"
++// in the bundle name. Match only these extension executables, never the
++// containing app, the keyboard or a generic interactive extension.
++constexpr bool phone_background_control(std::string_view path) {
++  const auto pos = path.rfind(".appex/");
++  if (pos == std::string_view::npos) return false;
++  const auto base = path.substr(pos + 7);
++  for (auto name : {"NewsToday2", "NewsTag", "LauncherControlExtension",
++                    "AccessibilityControlsExtension", "AdaptiveMusicControl",
++                    "ControlCenterControlsExtension", "InCallActivitiesExtension",
++                    "MusicRecognitionControls", "PersonalHotspotControlExtension",
++                    "ToggleAirplaneModeExtension", "ToggleCellularDataModeExtension"})
++    if (base == name) return true;
++  return false;
++}
++static_assert(phone_background_control("/PlugIns/NewsToday2.appex/NewsToday2"));
++static_assert(!phone_background_control("/Applications/NewsToday2.app/NewsToday2"));
++static_assert(!phone_background_control("/PlugIns/NewsToday2.appex/NewsToday2Helper"));
++}  // namespace
++#endif
++
+ ShedLevels shed_levels(long total_kb) {
+   ShedLevels l{12, 12, 6, 3};
+   if (total_kb <= 0) return l;
+@@ -2319,6 +2357,27 @@ int oom_score_adj(const char* path, bool suspended) {
    const std::string_view gp(path);
  #ifdef __OHOS__
    if (!suspended && identity::mac() && honguo::sessionUi(gp)) return 0;
@@ -158,8 +196,12 @@ index ea5c4e6..c0a79d8 100644
 +    const auto base = gp.substr(gp.rfind('/') + 1);
 +    // A launched phone app needs room to create its first window.
 +    // Keep extension hosts and search at their normal relative priority.
-+    if (gp.starts_with("/Applications/") && gp.find(".app/") != std::string_view::npos &&
-+        gp.find(".appex/") == std::string_view::npos && !base.starts_with("WidgetRenderer") &&
++    // Removable stock apps (e.g. Calculator) are staged in bundle
++    // containers. Match the direct executable, not nested XPC helpers.
++    const auto appPath = gp.starts_with("/private/") ? gp.substr(8) : gp;
++    if ((appPath.starts_with("/Applications/") || appPath.starts_with(kAppsDir)) &&
++        appPath.substr(0, appPath.rfind('/')).ends_with(".app") &&
++        appPath.find(".appex/") == std::string_view::npos && !base.starts_with("WidgetRenderer") &&
 +        base != "Spotlight" && base != "InputUI" && base != "PosterBoard")
 +      return 100;
 +    if (base == "biometrickitd" || base == "chronod" || base == "nanoregistryd" ||
@@ -171,7 +213,39 @@ index ea5c4e6..c0a79d8 100644
  #endif
    if (is_webkit_helper(gp)) return 200;  // on macOS in an .xpc, not an extension
    if (gp.find(".appex/") != std::string_view::npos) return 500;
-@@ -5020,6 +5044,21 @@ bool start_time_of(int32_t pid, int64_t* sec, int32_t* usec) {
+@@ -2439,6 +2498,14 @@ IdleExitPolicy idle_exit_policy(int64_t uptime_ns, int64_t hidden_for_ns, int li
+   // XNU disables the long-idle reaper on macOS (MEMORYSTATUS_REAPER_ENABLED_DEFAULT = FALSE).
+   if (is_mac) return p;
+   constexpr int64_t kSec = 1000000000LL;
++#if defined(__OHOS__) && defined(HONGUO_DEBUG_FAULTS)
++  // Reuse iDroid's revalidation, assertion checks and relaunch backoff.
++  if (uptime_ns >= 60 * kSec && live_procs > 30 && phone_table_pressure()) {
++    p.min_idle_ns = 30 * kSec;
++    p.budget = 1;
++    return p;
++  }
++#endif
+   // Let boot and initial migrations settle before proactive idle-exit begins.
+   if (uptime_ns < 90 * kSec) return p;
+   // XNU's long-idle reaper defaults to 300 s (MEMORYSTATUS_REAPER_MIN_AGE_SECS_DEFAULT) below
+@@ -3839,6 +3906,16 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
+   // The caller may drop its last send right immediately after spawn returns.
+   // Reuse the session setup handshake to wait until the child has copied it.
+   const bool wait_setup = want_setsid || has_fileports;
++#if defined(__OHOS__) && defined(HONGUO_DEBUG_FAULTS)
++  // Validate the request first. XPC can already have a running proxy
++  // here. Report EAGAIN before committing its replacement image or
++  // creating a new process. The caller decides whether to retry.
++  if (phone_table_pressure() &&
++      (is_early_shed_appex(spawn_path) || phone_background_control(spawn_path))) {
++    honguo::cache_text::history->phoneDeferred.fetch_add(1, std::memory_order_relaxed);
++    return trap::Sys::fail(d::EAGAIN_);
++  }
++#endif
+   if (setexec && !trap::begin_open_exec()) return trap::Sys::fail(d::EBUSY_);
+   if (setexec && (want_setpgroup || want_setsid)) {
+     // XNU (bsd/kern/kern_exec.c) ends the process with SIGKILL when SETEXEC cannot apply
+@@ -5020,6 +5097,21 @@ bool start_time_of(int32_t pid, int64_t* sec, int32_t* usec) {
  }
  
  trap::Sys setsid() {
@@ -193,7 +267,7 @@ index ea5c4e6..c0a79d8 100644
    pid_t r = ::setsid();
    if (r < 0) {
      const int saved_errno = errno;
-@@ -5061,6 +5100,23 @@ trap::Sys setpgid(int32_t gpid, int32_t gpgid) {
+@@ -5061,6 +5153,23 @@ trap::Sys setpgid(int32_t gpid, int32_t gpgid) {
      if (!target || target->exited) return trap::Sys::fail(d::ESRCH_);
      // The first guest process can lead a session without leading its host's.
      if (target->sid == target->pid) return trap::Sys::fail(d::EPERM_);

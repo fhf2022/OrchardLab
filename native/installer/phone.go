@@ -69,6 +69,33 @@ func orchardCheck(root string) error {
 	return nil
 }
 
+// fwprep data seeds SetupDone again at boot. A guest migrator can
+// reset that one bit even after all setup steps on our virtual device.
+// Preserve the other preferences, ownership metadata and existing disk.
+func orchardBootPreferences(root string) error {
+	path := filepath.Join(root, "private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist")
+	st, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() || st.Size() > 1<<20 {
+		return errors.New("invalid virtual phone preferences")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var prefs map[string]any
+	if _, err = plist.Unmarshal(data, &prefs); err != nil {
+		return err
+	}
+	if !orchardNeedsSetupRefresh(prefs) {
+		return nil
+	}
+	fmt.Println("step refresh-setup")
+	return mergePlist(path, map[string]any{"SetupDone": true})
+}
+
 func orchardInputs(dir string, probe bool) error {
 	for _, m := range firmwares[phoneDevice].members() {
 		name := filepath.Base(m.name)

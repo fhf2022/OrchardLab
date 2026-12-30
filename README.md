@@ -4,19 +4,18 @@
 
 [原生启动与补丁对照](docs/honguo.md) · [技术选择与参考项目](docs/port.md) · [手机验证记录](docs/phone.md)
 
-**当前主线**  在 PLR-AL30 的签名调试 HAP 中，通过鸿果的原生会话调用 iDroid 用户态内核。使用 iPhone14,7、iOS 27.2.1、24B156 的原始 dyld 和 arm64e 共享缓存。手机已在虚拟磁盘完成 newfs_apfs 和系统卷安装。PID 1 launchd 成功启动 fsck、mount、SpringBoard 和 backboardd，显示通道已收到来自系统的白苹果首帧。精简配置已进入 SpringBoard 主屏幕。真机验证了横向翻页，以及“设置 → 通用 → 关于本机”。部分小组件空白、无壁纸，系统仍会回收后台任务，应用可能需要再次启动。没有使用卓易通、Android 容器或 APK。
+**当前主线**  在 PLR-AL30 的签名调试 HAP 中，通过鸿果的原生会话调用 iDroid 用户态内核。使用 iPhone14,7、iOS 27.2.1、24B156 的原始 dyld 和 arm64e 共享缓存。手机已在虚拟磁盘完成 newfs_apfs 和系统卷安装。PID 1 launchd 成功启动 fsck、mount、SpringBoard 和 backboardd，显示通道已收到来自系统的白苹果首帧。精简配置已进入 SpringBoard 主屏幕。真机验证了横向翻页、“设置 → 通用 → 关于本机”，以及 iOS 计算器的 23 × 47 = 1,081。部分小组件空白、无壁纸，系统仍会回收后台任务，应用可能需要再次启动。没有使用卓易通、Android 容器或 APK。
 
 ## 在手机上复现
 
 Windows 主机使用 PowerShell 7、DevEco Studio 及其本地 SDK、Git、Python 3.9+ 和登录 GitHub 的 gh。第一次构建会按哈希在 `out/tools` 准备 Go 1.26.12，并读取与内核提交相同的 iDroid Actions 构建归档。该归档有过期时间。已有且校验一致的 `out/tools/guest.zip` 可以离线复用。仓库不含开发者证书或调试 profile。
 
 1. 执行 `./scripts/prepare.ps1`，在本地配置 DevEco 的手机调试签名。执行 `./scripts/build.ps1`。原生内核版本、鸿果版本、补丁顺序和应用后 Git 树在 `scripts/prepare-native.ps1` 中校验。
-2. 执行 `./scripts/test-phone.ps1 -Target '<手机 HDC 标识>'`。脚本会检查机型类别、安装本项目的签名调试包并运行诊断。如将目标标识保存在忽略跟踪的 `out/phone.local`，后续可以省略参数。
+2. 执行 `./scripts/test-phone.ps1 -Target '<手机 HDC 标识>'`。脚本会检查机型类别、安装本项目的签名调试包并点击“运行诊断”。日常打开 HAP 直接显示启动页，无需等待诊断。如将目标标识保存在忽略跟踪的 `out/phone.local`，后续可以省略参数。
 3. 执行 `python -B scripts/fetch-phone.py`。通过上游下载器解析苹果固件的 ZIP 目录，只在用户 Downloads 下的 `OrchardLab/members-24B156` 写入四个所需组件。已存在的不同文件会保留并报错。
 4. 执行 `./scripts/sync-firmware.ps1 -Target '<手机 HDC 标识>'`。核对每个组件的 SHA-256。点“检查卷”验证设备树和 OS 卷首块，点“安装系统”运行原版 fwprep。第一次安装需要联网，HAP 只声明普通联网权限。安装期间请保留当前应用和 HDC 连接。
-5. “启动系统”采用上游标准服务。“精简启动”从同一份原始服务定义生成离线配置，适用于资源紧张的手机，减少部分硬件、音频和云端服务。两种配置共用一个数据盘。停止按钮只停止来宾。显示服务连接、收到图像和进入桌面是三个独立状态。屏幕内容和输入实测决定是否通过桌面验收。
-
-6. 已安装系统时，在应用前台运行 `./scripts/test-boot.ps1 -Target '<手机 HDC 标识>' -Lean` 交叉核对主窗口、SpringBoard 里程碑和原生帧记录。对已运行的会话改用 `-Observe`。增加 `-MinFrames 2` 可排除只有单帧的会话，这项检查不替代桌面验收。
+5. 在 PLR-AL30 上建议点“精简启动”，该模式减少硬件、音频及云端服务。点“标准启动”可切换到完整服务清单。两种模式从同一份原始定义生成，共用一个数据盘。看见苹果标志后等待主屏幕，向左滑到第二页可打开实用工具里的计算器。画面底部上滑返回。右上角的“停止”会结束本次会话并保留卷。
+6. 已安装系统时，在应用前台运行 `./scripts/test-boot.ps1 -Target '<手机 HDC 标识>' -Lean` 交叉核对主窗口、SpringBoard 里程碑和原生帧记录。对已运行的会话改用 `-Observe`。增加 `-MinFrames 2` 可排除只有单帧的会话，这项检查不替代桌面验收。加 `-StopAfter` 时，脚本还会核对返回启动页及该应用 UID 下只余原宿主进程。
 
 ### 目录与诊断
 

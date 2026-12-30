@@ -60,22 +60,34 @@ function Assert-NewFrame($PreviousFrame, $WarmWindow, [int]$Expected = 42) {
 function Invoke-OrchardCheck($WarmWindow) {
     $previousFrame = Get-OrchardFrame
     $previous = @(Get-OrchardLines | Where-Object { $_ -match '^info\|start\|' })
-    if ($WarmWindow) {
-        $xy = Get-OrchardPoint $WarmWindow.Win
-        $focused = Get-OrchardWindow
-        if ($focused.Win -ne $WarmWindow.Win -or $focused.Process -ne $WarmWindow.Process) {
-            throw 'Foreground window changed before retest'
-        }
-        Invoke-Phone @('shell',"uitest uiInput click $xy") | Out-Null
-    } else {
+    $current = $WarmWindow
+    if (!$current) {
         Invoke-Phone @('shell',"aa force-stop $bundle") | Out-Null
         $launch = Invoke-Phone @('shell',"aa start -a EntryAbility -b $bundle")
         if (!($launch -match 'success')) { throw 'EntryAbility start failed' }
+        $until = [datetime]::UtcNow.AddSeconds(10)
+        do {
+            Start-Sleep -Milliseconds 300
+            try {
+                $current = Get-OrchardWindow
+                Get-OrchardPoint $current.Win 'run-check' | Out-Null
+                break
+            } catch {
+                if ($_.Exception.Message -notmatch 'App window absent|control unavailable: run-check' -or
+                    [datetime]::UtcNow -ge $until) { throw }
+            }
+        } while ($true)
     }
+    $xy = Get-OrchardPoint $current.Win 'run-check'
+    $focused = Get-OrchardWindow
+    if ($focused.Win -ne $current.Win -or $focused.Process -ne $current.Process) {
+        throw 'Foreground window changed before diagnostics'
+    }
+    Invoke-Phone @('shell',"uitest uiInput click $xy") | Out-Null
     $deadline = [datetime]::UtcNow.AddSeconds(32)
     do {
         Start-Sleep -Milliseconds 700
-        $lines = @(Get-OrchardLines $WarmWindow.Process)
+        $lines = @(Get-OrchardLines $current.Process)
         $first = -1
         for ($i = 0; $i -lt $lines.Count; ++$i) {
             if ($lines[$i] -match '^info\|start\|') {
@@ -85,7 +97,7 @@ function Invoke-OrchardCheck($WarmWindow) {
             if ($first -ge 0 -and $lines[$i] -eq 'info|end|P28') {
                 $report = $lines[$first..$i]
                 if (!($report -match '^fail\|' | Where-Object { $_ -notin $controls })) {
-                    Assert-NewFrame $previousFrame $WarmWindow
+                    Assert-NewFrame $previousFrame $current
                 }
                 return $report
             }

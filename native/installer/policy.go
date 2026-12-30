@@ -10,6 +10,10 @@ import (
 // Version the derived cache so returning to standard always reads .orig.
 var orchardLean bool
 
+func orchardNeedsSetupRefresh(prefs map[string]any) bool {
+	return prefs["SetupDone"] == false && prefs["SetupFinishedAllSteps"] == true && prefs["ForceNoBuddy"] == true
+}
+
 func orchardStamp(version string) string {
 	if !orchardLean {
 		return version

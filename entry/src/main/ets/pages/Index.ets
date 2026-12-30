@@ -160,7 +160,7 @@ struct Index {
   @State computing: boolean = false;
   @State expanded: boolean = false;
   @State rows: Result[] = [];
-  @State status: string = '准备检测';
+  @State status: string = '';
   @State note: string = '';
   @State ready: boolean = false;
   @State hasRuntime: boolean = false;
@@ -279,7 +279,7 @@ struct Index {
 
   private volumeLabel(): string {
     if (this.volume === 'installed') return '系统卷已安装';
-    if (this.volume === 'diagnostic') return '当前为精简启动环境';
+    if (this.volume === 'diagnostic') return '仅有诊断文件，请安装系统';
     return '等待导入镜像';
   }
 
@@ -323,6 +323,10 @@ struct Index {
       }.width('100%')
       Text(this.volumeLabel() + (this.phoneAction ? '  ·  ' + this.seconds + ' 秒' : ''))
         .fontSize(14).fontColor('#486256')
+      if (!this.phoneAction && this.volume === 'installed') {
+        Text('建议精简启动。此模式停用蓝牙、音频及部分后台服务。')
+          .fontSize(13).lineHeight(19).fontColor('#486256')
+      }
       if (this.sessionNote.length) {
         Text(this.sessionNote).fontSize(13).lineHeight(19).fontColor('#294E41').id('session-note')
       }
@@ -331,17 +335,17 @@ struct Index {
           .backgroundColor('#953C2C').onClick(() => { orchard.stop(); })
       } else {
         Row({ space: 8 }) {
-          Button('启动系统').id('run-system').height(40).layoutWeight(1)
-            .enabled(!this.busy && !this.computing && this.volume !== 'empty')
-            .backgroundColor('#145641').onClick(() => { this.startSession(1); })
           if (this.volume === 'installed') {
             Button('精简启动').id('run-light').height(40).layoutWeight(1)
               .enabled(!this.busy && !this.computing)
-              .backgroundColor('#DBECE1').fontColor('#123D34').onClick(() => { this.startSession(1, true); })
+              .backgroundColor('#145641').onClick(() => { this.startSession(1, true); })
+            Button('标准启动').id('run-system').height(40).layoutWeight(1)
+              .enabled(!this.busy && !this.computing)
+              .backgroundColor('#DBECE1').fontColor('#123D34').onClick(() => { this.startSession(1); })
           } else {
             Button('安装系统').id('install-system').height(40).layoutWeight(1)
               .enabled(!this.busy && !this.computing)
-              .backgroundColor('#DBECE1').fontColor('#123D34').onClick(() => { this.startSession(2); })
+              .backgroundColor('#145641').onClick(() => { this.startSession(2); })
           }
           Button('检查卷').id('probe-volume').height(40).layoutWeight(1)
             .enabled(!this.busy && !this.computing)
@@ -355,7 +359,6 @@ struct Index {
   aboutToAppear(): void {
     this.volume = orchard.sessionStatus();
     this.display.refresh = () => { this.presentFrame(); };
-    this.check();
   }
 
   presentFrame(): void {
@@ -631,44 +634,57 @@ struct Index {
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}  ·  原生 HAP`)
             .fontSize(14).fontColor('#536963')
           this.phonePanel()
-          if (this.phoneAction === 0) {
+          if (this.phoneAction === 0 && (this.ready || this.busy)) {
             this.sample()
           }
           if (this.hasRuntime) {
             this.runtimeSummary()
           }
-          Column({ space: 10 }) {
-            Row({ space: 10 }) {
-              Row().width(9).height(9).borderRadius(5)
-                .backgroundColor(this.ready ? '#128561' : this.busy ? '#758787' : '#B6442A')
-              Text(this.status).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#163E34')
-            }.width('100%')
-            if (this.note.length > 0) {
-              Text(this.note).fontSize(14).lineHeight(22).fontColor('#465F57')
+          if (!this.status.length) {
+            if (this.volume === 'installed' && !this.phoneAction) {
+              Column({ space: 8 }) {
+                Text('操作提示').fontSize(16).fontWeight(FontWeight.Medium).fontColor('#133D33')
+                Text('首次启动可能需要几分钟。看到苹果标志后，请继续等待主屏幕出现。')
+                  .fontSize(14).lineHeight(22).fontColor('#465F57')
+                Text('从来宾画面底部向上滑动可回到主屏幕。点击右上角的停止可结束会话，保留系统和数据。')
+                  .fontSize(14).lineHeight(22).fontColor('#465F57')
+              }.width('100%').alignItems(HorizontalAlign.Start)
+                .padding(16).backgroundColor('#E5F1E9').borderRadius(18)
             }
-            if (this.rows.length > 0) {
-              Divider().color('#E2ECE6')
-              Button(this.expanded ? '收起检测明细' : '展开检测明细')
-                .type(ButtonType.Normal).fontColor('#14654A').height(38).width('100%')
-                .backgroundColor(Color.Transparent).onClick(() => { this.expanded = !this.expanded; })
-            }
-            if (this.expanded) {
-              Column() {
-                ForEach(this.rows, (r: Result, i: number) => {
-                  if (i > 0) {
-                    Divider().color('#E3EBE6')
-                  }
-                  this.row(r)
-                }, (r: Result) => r.key + r.detail)
+          } else {
+            Column({ space: 10 }) {
+              Row({ space: 10 }) {
+                Row().width(9).height(9).borderRadius(5)
+                  .backgroundColor(this.ready ? '#128561' : this.busy ? '#758787' : '#B6442A')
+                Text(this.status).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#163E34')
+              }.width('100%')
+              if (this.note.length > 0) {
+                Text(this.note).fontSize(14).lineHeight(22).fontColor('#465F57')
               }
-            }
-          }.width('100%').alignItems(HorizontalAlign.Start).backgroundColor(Color.White)
-            .borderRadius(20).padding({ left: 18, right: 18, top: 18, bottom: 10 })
-          Text('系统由原生 ARM64 内核启动。诊断包含解释器测试，检测结果只代表对应功能。')
+              if (this.rows.length > 0) {
+                Divider().color('#E2ECE6')
+                Button(this.expanded ? '收起检测明细' : '展开检测明细')
+                  .type(ButtonType.Normal).fontColor('#14654A').height(38).width('100%')
+                  .backgroundColor(Color.Transparent).onClick(() => { this.expanded = !this.expanded; })
+              }
+              if (this.expanded) {
+                Column() {
+                  ForEach(this.rows, (r: Result, i: number) => {
+                    if (i > 0) {
+                      Divider().color('#E3EBE6')
+                    }
+                    this.row(r)
+                  }, (r: Result) => r.key + r.detail)
+                }
+              }
+            }.width('100%').alignItems(HorizontalAlign.Start).backgroundColor(Color.White)
+              .borderRadius(20).padding({ left: 18, right: 18, top: 18, bottom: 10 })
+          }
+          Text('系统直接运行 ARM64 代码。诊断按需运行，包含解释器测试和独立样本。')
             .fontSize(13).lineHeight(21).fontColor('#536963')
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 22, bottom: 16 })
       }.layoutWeight(1).scrollBar(BarState.Off)
-      Button(this.busy ? '检测中…' : '重新检测')
+      Button(this.busy ? '检测中…' : this.rows.length ? '重新检测' : '运行诊断').id('run-check')
         .onClick(() => { this.check(); }).enabled(!this.busy && !this.computing && this.phoneAction === 0)
         .backgroundColor('#DBECE1').fontColor('#123D34').height(48).width('100%').margin({ top: 8, bottom: 16 })
       }

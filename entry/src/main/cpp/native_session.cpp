@@ -162,7 +162,7 @@ std::string runPhone(int action)
             if (stopped.load()) return "stopped";
             if (result) return "services exit=" + std::to_string(result);
         }
-        auto note = nativeTrial(2);
+        auto note = nativeTrial(2, nullptr, lean);
         return stopped.load() ? "stopped" : "boot " + note;
     }
     int result = prepare(action == 3 ? 1 : 0);
@@ -180,7 +180,7 @@ std::string runPhone(int action)
     return "installer exit=" + std::to_string(result) + " " + sessionStatus();
 }
 
-std::string nativeTrial(int mode, bool* success)
+std::string nativeTrial(int mode, bool* success, bool lean)
 {
     const bool phone = mode != 0, boot = mode >= 2;
     static auto handle = dlopen("libhonguo_ikernel.so", RTLD_NOW | RTLD_LOCAL);
@@ -224,6 +224,7 @@ std::string nativeTrial(int mode, bool* success)
             dir + "/system" : dir);
     }
     Request request{mode == 3 ? Mode::Format : boot ? Mode::IOS : Mode::Fixture, 0, 0};
+    request.leanServices = lean ? 1 : 0;
     Report report{};
     bool done = false;
     using Clock = std::chrono::steady_clock;

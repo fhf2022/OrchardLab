@@ -17,14 +17,15 @@ function Get-OrchardWindow {
   }
   return @{Win=$wid;Process=$orchard.Matches[0].Groups[1].Value}
 }
-function Get-OrchardPoint($wid, [string]$Id = '') {
+function Get-OrchardPoint($wid, [string]$Id) {
   $inspector=Invoke-Phone @('shell',"hidumper -s WindowManagerService -a '-w $wid -inspector'")
-  $pattern = if ($Id) { '^\s*compid: ' + [regex]::Escape($Id) + '\s*$' } else { '^\s*text: 重新检测\s*$' }
+  if (!$Id) { throw 'Missing control identifier' }
+  $pattern = '^\s*compid: ' + [regex]::Escape($Id) + '\s*$'
   $line=($inspector|Select-String $pattern|Select-Object -Last 1).LineNumber
   if (!$line){ throw "OrchardLab control unavailable: $Id" }
-  $info = if ($Id) { $inspector[($line-3)..($line+12)] } else { $inspector[($line-4)..($line+11)] }
+  $info = $inspector[($line-3)..($line+12)]
   if (!($info -match 'visible: 1')) {throw 'Control not visible'}
-  if (!$Id -and (!($info -match 'Button childSize') -or !($info -match 'clickable: 1'))) {throw 'Button unavailable'}
+  if ($Id -eq 'run-check' -and !($info -match 'clickable: 1')) {throw 'Button unavailable'}
   $rect=@{}
   foreach($l in $info) { if($l -match '^\s*(top|left|width|height):\s*([0-9.]+)'){$rect[$Matches[1]]=[double]$Matches[2]} }
   if($rect.Count -ne 4 -or !$rect.width -or !$rect.height){throw 'No bounds'}

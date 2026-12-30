@@ -6,6 +6,25 @@ import (
 	"testing"
 )
 
+func TestSetupRefresh(t *testing.T) {
+	p := map[string]any{"SetupDone": false, "SetupFinishedAllSteps": true, "ForceNoBuddy": true}
+	if !orchardNeedsSetupRefresh(p) {
+		t.Fatal("completed virtual setup was reset by a migrator")
+	}
+	for _, k := range []string{"SetupDone", "SetupFinishedAllSteps", "ForceNoBuddy"} {
+		v := p[k]
+		p[k] = !v.(bool)
+		if orchardNeedsSetupRefresh(p) {
+			t.Fatalf("unexpected refresh after changing %s", k)
+		}
+		delete(p, k)
+		if orchardNeedsSetupRefresh(p) {
+			t.Fatalf("incomplete preferences without %s", k)
+		}
+		p[k] = v
+	}
+}
+
 func TestServiceVersionRoundTrip(t *testing.T) {
 	defer func() { orchardLean = false }()
 	const standard = "p1-2-v43\n"

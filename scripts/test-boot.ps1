@@ -27,6 +27,30 @@ function Assert-BootWindow {
     if ($now.Win -ne $wid -or $now.Process -ne $window.Process) { throw 'Foreground application changed.' }
 }
 
+function Stop-BootSession {
+    Assert-BootWindow
+    $xy = Get-OrchardPoint $wid 'stop-session'
+    Assert-BootWindow
+    Invoke-Phone @('shell',"uitest uiInput click $xy") | Out-Null
+    $until = [datetime]::UtcNow.AddSeconds(12)
+    $bundle = (Invoke-Phone @('shell','bm dump -n cn.fhf.orchardlab')) -join ' '
+    if ($bundle -notmatch '"uid"\s*:\s*(\d+)') { throw 'No application UID' }
+    $uid = $Matches[1]
+    do {
+        Start-Sleep -Milliseconds 300
+        Assert-BootWindow
+        $view = Invoke-Phone @('shell',"hidumper -s WindowManagerService -a '-w $wid -inspector'")
+        if ($view -match '^\s*compid: stop-session\s*$' -or
+            !($view -match '^\s*compid: run-system\s*$')) { continue }
+        $tasks = @(Invoke-Phone @('shell',"ps -e -o uid,pid,comm |grep '^ *$uid '"))
+        if ($tasks.Count -eq 1 -and $tasks[0] -match "^\s*$uid\s+$($window.Process)\s+") {
+            Write-Output 'Stopped. Only the original OrchardLab host remains.'
+            return
+        }
+    } while ([datetime]::UtcNow -lt $until)
+    throw 'Could not confirm guest cleanup and return to the launcher.'
+}
+
 $previous = ''
 if (!$Observe) {
     $button = if ($Lean) { 'run-light' } else { 'run-system' }
@@ -69,9 +93,6 @@ try {
     if (!$pass) { throw 'No matching guest display evidence before timeout.' }
 } finally {
     if ($seen -and $StopAfter) {
-        Assert-BootWindow
-        $xy = Get-OrchardPoint $wid 'stop-session'
-        Assert-BootWindow
-        Invoke-Phone @('shell',"uitest uiInput click $xy") | Out-Null
+        Stop-BootSession
     }
 }

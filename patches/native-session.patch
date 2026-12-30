@@ -88,7 +88,7 @@ index 1a5b744..9003c61 100644
      uint64_t bytes = 0;
      uint64_t files = 0;
 diff --git a/app/entry/src/main/cpp/macos/supervisor.cpp b/app/entry/src/main/cpp/macos/supervisor.cpp
-index a26e539..8011aab 100644
+index a26e539..c65eb52 100644
 --- a/app/entry/src/main/cpp/macos/supervisor.cpp
 +++ b/app/entry/src/main/cpp/macos/supervisor.cpp
 @@ -119,6 +119,26 @@ int arguments(const Request &request, const char *dir, Scratch &scratch, std::ve
@@ -118,7 +118,28 @@ index a26e539..8011aab 100644
      if (request.mode == Mode::Fixture) {
  #ifdef HONGUO_TEST_ROOT
          root = scratch.path + "/root";
-@@ -310,15 +330,15 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
+@@ -254,6 +274,8 @@ int desktopMemory(pressure::Monitor &monitor, Report &report, Channel *log, bool
+         snprintf(report.phase, sizeof report.phase, "memory-sample");
+         return error;
+     }
++    if (auto *h = cache_text::history; h && h->phoneLean)
++        h->phoneTablesKiB.store(mem.tables, std::memory_order_relaxed);
+     const char *reason = monitor.reason(mem);
+     const bool stop = reason != nullptr;
+     if (stop) snprintf(report.phase, sizeof report.phase, "%s", reason);
+@@ -276,6 +298,11 @@ int desktopMemory(pressure::Monitor &monitor, Report &report, Channel *log, bool
+             limits.maxPageTableGrowthMiB);
+         if (count > 0 && size_t(count) < sizeof line) log->diagnostics.record(line, count);
+         if (const auto *h = cache_text::history) {
++            if (h->phoneLean) {
++                const auto count = h->phoneDeferred.load(std::memory_order_relaxed);
++                const int written = snprintf(line, sizeof line, "host-phone deferred=%u\n", count);
++                if (written > 0 && size_t(written) < sizeof line) log->diagnostics.record(line, written);
++            }
+             const int size = h->observe
+                 ? snprintf(line, sizeof line, "host-text forks=%u copies=%u repeats=%u warmed=%u\n",
+                     h->forks.load(), h->copies.load(), h->repeats.load(), h->warmed.load())
+@@ -310,15 +337,17 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
      if (int error = output.openPipe()) return error;
      if (int error = log.openPipe()) return error;
      pressure::Monitor monitor{request.limits};
@@ -134,10 +155,12 @@ index a26e539..8011aab 100644
      }
 -    cache_text::Session textCache(request.mode == Mode::Desktop, detailed);
 +    cache_text::Session textCache(request.mode == Mode::Desktop || request.mode == Mode::IOS, detailed);
++    if (request.mode == Mode::IOS && cache_text::history)
++        cache_text::history->phoneLean = request.leanServices == 1;
      const pid_t owner = getpid();
      const pid_t pid = fork();
      if (pid < 0) return errno;
-@@ -347,6 +367,8 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
+@@ -347,6 +376,8 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
      output.closeWriter();
      log.closeWriter();
  #ifdef HONGUO_TEST_ROOT
@@ -146,7 +169,7 @@ index a26e539..8011aab 100644
      if (request.mode == Mode::Metal) log.diagnostics.beginTrace(std::string(dir) + "/honguo-metal.log");
  #endif
      report.pid = pid;
-@@ -391,19 +413,22 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
+@@ -391,19 +422,22 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
                  error = ECANCELED;
              }
          }
@@ -172,7 +195,7 @@ index a26e539..8011aab 100644
          if (error) break;
      }
      // Clean up the session group before reaping its leader, even on a
-@@ -419,7 +444,7 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
+@@ -419,7 +453,7 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
      if (WIFSIGNALED(status)) report.signal = WTERMSIG(status);
      if (usage.ru_maxrss > 0) report.peakRssKiB = usage.ru_maxrss;
  #ifdef HONGUO_TEST_ROOT
@@ -182,16 +205,18 @@ index a26e539..8011aab 100644
          // normally after sending this report, including after a crash.
          char line[224];
 diff --git a/app/ports/idroid/ohos/cache_history.h b/app/ports/idroid/ohos/cache_history.h
-index 6ab1eb0..8157ba2 100644
+index 6ab1eb0..aba3dc8 100644
 --- a/app/ports/idroid/ohos/cache_history.h
 +++ b/app/ports/idroid/ohos/cache_history.h
-@@ -31,6 +31,9 @@ struct History {
+@@ -31,6 +31,11 @@ struct History {
      // not a kernel memory charge. Count moves separately from new copies.
      std::atomic<unsigned> warmWindows{}, packed{}, activated{};
      bool observe = false;
 +    // Monotonic milestones for this boot only. A process entering a
 +    // program does not imply that it stayed up or produced a frame.
 +    std::atomic<uint32_t> phonePrograms{0};
++    bool phoneLean = false;
++    std::atomic<unsigned> phoneTablesKiB{0}, phoneDeferred{0};
  
      void touch(size_t index)
      {

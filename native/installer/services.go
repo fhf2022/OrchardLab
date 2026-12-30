@@ -110,6 +110,9 @@ func orchardServices(lean bool) error {
 	if err := orchardCheck(root); err != nil {
 		return err
 	}
+	if err := orchardBootPreferences(root); err != nil {
+		return err
+	}
 	if err := orchardDisplay(root); err != nil {
 		return err
 	}
