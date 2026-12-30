@@ -49,9 +49,11 @@ if(!(Test-Path "$ap\.orchard-patched")) {
 }
 if(!(Test-Path $ms)){Copy-Item -LiteralPath $fw -Destination $ms -Recurse}
 Copy-Item "$port\ohos\installer\links.go" "$ms\honguo_links.go" -Force
-foreach ($name in @("data.go","install.go")) { Copy-Item "$fw\$name" "$ms\$name" -Force }
+foreach ($name in @("data.go","install.go","launchd.go")) { Copy-Item "$fw\$name" "$ms\$name" -Force }
 git -C $ms -c core.autocrlf=false apply --no-index --whitespace=error "$ProjectRoot\patches\fwprep-ios.patch"
 if ($LASTEXITCODE) { throw 'iOS installer patch' }
+Copy-Item "$ProjectRoot\native\installer\policy.go" "$ms\orchard_policy.go" -Force
+Copy-Item "$ProjectRoot\native\installer\services.go" "$ms\orchard_services.go" -Force
 Copy-Item "$ProjectRoot\native\installer\phone.go" "$ms\orchard.go" -Force
 Copy-Item "$ProjectRoot\native\installer\assets.go" "$ms\orchard_assets.go" -Force
 $cli=Get-Command gh.exe -ErrorAction SilentlyContinue

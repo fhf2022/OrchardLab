@@ -283,7 +283,7 @@ struct Index {
     return '等待导入镜像';
   }
 
-  private async startSession(action: number): Promise<void> {
+  private async startSession(action: number, lean: boolean = false): Promise<void> {
     if (this.busy || this.computing || this.phoneAction) return;
     this.channel = 0;
     this.contacts.clear();
@@ -298,7 +298,7 @@ struct Index {
       this.sessionNote = orchard.sessionStatus();
     }, 1000);
     try {
-      const result: string = await orchard.session(action);
+      const result: string = await orchard.session(lean ? 4 : action);
       this.sessionNote = result === 'installed' ? '安装完成，可以启动系统' :
         result === 'verified' ? '设备树和系统扩展卷可读' :
         result === 'stopped' ? '已停止' :
@@ -334,9 +334,15 @@ struct Index {
           Button('启动系统').id('run-system').height(40).layoutWeight(1)
             .enabled(!this.busy && !this.computing && this.volume !== 'empty')
             .backgroundColor('#145641').onClick(() => { this.startSession(1); })
-          Button('安装系统').id('install-system').height(40).layoutWeight(1)
-            .enabled(!this.busy && !this.computing && this.volume !== 'installed')
-            .backgroundColor('#DBECE1').fontColor('#123D34').onClick(() => { this.startSession(2); })
+          if (this.volume === 'installed') {
+            Button('精简启动').id('run-light').height(40).layoutWeight(1)
+              .enabled(!this.busy && !this.computing)
+              .backgroundColor('#DBECE1').fontColor('#123D34').onClick(() => { this.startSession(1, true); })
+          } else {
+            Button('安装系统').id('install-system').height(40).layoutWeight(1)
+              .enabled(!this.busy && !this.computing)
+              .backgroundColor('#DBECE1').fontColor('#123D34').onClick(() => { this.startSession(2); })
+          }
           Button('检查卷').id('probe-volume').height(40).layoutWeight(1)
             .enabled(!this.busy && !this.computing)
             .backgroundColor('#DBECE1').fontColor('#123D34').onClick(() => { this.startSession(3); })

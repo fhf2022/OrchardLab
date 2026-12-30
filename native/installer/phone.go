@@ -206,7 +206,7 @@ func orchardFailure(err error) {
 }
 
 //export OrchardPrepare
-func OrchardPrepare(probe C.int) C.int {
+func OrchardPrepare(mode C.int) C.int {
 	if workers > 4 {
 		workers = 4
 	}
@@ -215,7 +215,14 @@ func OrchardPrepare(probe C.int) C.int {
 	debug.SetMemoryLimit(768 << 20)
 	syscall.Umask(0022)
 	fmt.Println("step go-runtime")
-	if err := orchardInstall(probe != 0); err != nil {
+	if mode == 2 || mode == 3 {
+		if err := orchardServices(mode == 3); err != nil {
+			orchardFailure(err)
+			return 1
+		}
+		return 0
+	}
+	if err := orchardInstall(mode != 0); err != nil {
 		if errors.Is(err, errOrchardFormat) {
 			fmt.Println("step newfs")
 			return 42

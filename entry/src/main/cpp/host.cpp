@@ -182,7 +182,7 @@ napi_value session(napi_env env, napi_callback_info info)
     napi_value value{};
     size_t argc = 1;
     if (napi_get_cb_info(env, info, &argc, &value, nullptr, nullptr) != napi_ok || argc != 1 ||
-        napi_get_value_int32(env, value, &job->action) != napi_ok || job->action < 1 || job->action > 3) {
+        napi_get_value_int32(env, value, &job->action) != napi_ok || job->action < 1 || job->action > 4) {
         napi_throw_type_error(env, nullptr, "Unknown phone action");
         return nullptr;
     }

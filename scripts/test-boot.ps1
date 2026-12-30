@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Requires the installed system volume and foreground signed HAP.
+# This checks a real guest frame. Home and input require separate observations.
+param(
+    [string]$Target,
+    [switch]$Lean,
+    [switch]$Observe,
+    [switch]$StopAfter,
+    [ValidateRange(1,10000)][int]$MinFrames = 1,
+    [ValidateRange(5,1800)][int]$TimeoutSeconds = 180
+)
+. "$PSScriptRoot\phone-env.ps1"
+. "$PSScriptRoot\phone-ui.ps1"
+if ($Observe -and ($StopAfter -or $Lean)) { throw 'Observation cannot start or stop a session.' }
+
+function Get-GuestFrameLog($appProcess) {
+    $logs = Invoke-Phone @('shell','hilog -x -T OrchardPanel')
+    $logs | Where-Object {
+        $_ -match "\s+$appProcess\s+\d+\s+I\s+\S*cn\.fhf\.orchardlab/OrchardPanel:.*guest width=\d+ height=\d+ frames=\d+ varied=1\b"
+    } | Select-Object -Last 1
+}
+
+$window = Get-OrchardWindow
+$wid = $window.Win
+function Assert-BootWindow {
+    $now = Get-OrchardWindow
+    if ($now.Win -ne $wid -or $now.Process -ne $window.Process) { throw 'Foreground application changed.' }
+}
+
+$previous = ''
+if (!$Observe) {
+    $button = if ($Lean) { 'run-light' } else { 'run-system' }
+    $xy = Get-OrchardPoint $wid $button
+    $previous = Get-GuestFrameLog $window.Process
+    Assert-BootWindow
+    Invoke-Phone @('shell',"uitest uiInput click $xy") | Out-Null
+}
+$timer = [Diagnostics.Stopwatch]::StartNew()
+$seen = $false
+$pass = $false
+$last = ''
+try {
+    do {
+        Assert-BootWindow
+        $ui = Invoke-Phone @('shell',"hidumper -s WindowManagerService -a '-w $wid -inspector'")
+        if (!($ui -match '^\s*compid: stop-session\s*$')) {
+            if ($Observe -or $seen -or $timer.Elapsed.TotalSeconds -gt 8) { throw 'No running guest session.' }
+        } else {
+            $seen = $true
+            $state = ($ui | Select-String '^\s*text: .*·.*(启动|加载|文件|挂载)' | Select-Object -Last 1).Line
+            if ($state -and $state -ne $last) {
+                Write-Host $state.Trim()
+                $last = $state
+            }
+            if ($state -match '(\d+) × (\d+) +· +(\d+) 帧 +· +已启动 SpringBoard' -and [int]$Matches[3] -ge $MinFrames) {
+                $width = $Matches[1]
+                $height = $Matches[2]
+                $frames = $Matches[3]
+                $line = Get-GuestFrameLog $window.Process
+                if ($line -and $line -ne $previous -and $line -match "guest width=$width height=$height frames=(\d+) varied=1\b") {
+                    Write-Output "ARM64 guest displayed $width x $height, $frames frame(s). This test does not verify Home."
+                    $pass = $true
+                    break
+                }
+            }
+        }
+        Start-Sleep -Milliseconds 2000
+    } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    if (!$pass) { throw 'No matching guest display evidence before timeout.' }
+} finally {
+    if ($seen -and $StopAfter) {
+        Assert-BootWindow
+        $xy = Get-OrchardPoint $wid 'stop-session'
+        Assert-BootWindow
+        Invoke-Phone @('shell',"uitest uiInput click $xy") | Out-Null
+    }
+}

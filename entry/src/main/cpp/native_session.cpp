@@ -60,6 +60,7 @@ std::string nativeLayout()
 // UI cancellation is a flag. It never signals a stale PID or a guest PID.
 static std::atomic<bool> stopped{false};
 static std::atomic<int> active{0};
+static std::atomic<uint32_t> phonePrograms{0};
 static constexpr char files[] = "/data/storage/el2/base/haps/entry/files";
 static constexpr char logPath[] = "/data/storage/el2/base/haps/entry/files/orchard-installer.log";
 
@@ -90,11 +91,13 @@ std::string sessionStatus()
     }
     if (action == 4) return "newfs";
     if (action == 1) {
-        auto text = tail((std::string(files) + "/orchard-boot.log").c_str());
-        if (text.find("SpringBoard") != std::string::npos) return "SpringBoard";
-        if (text.find("mount-phase-2") != std::string::npos) return "mount-phase-2";
-        if (text.find("Doing boot task") != std::string::npos) return "launchd";
-        return "booting";
+        const auto steps = phonePrograms.load();
+        if (steps & 8) return "已启动 SpringBoard";
+        if (steps & 16) return "已启动 backboardd";
+        if (steps & 4) return "挂载系统卷";
+        if (steps & 2) return "检查文件系统";
+        if (steps & 1) return "已启动 launchd";
+        return "加载内核";
     }
     auto text = tail(logPath);
     auto pos = text.rfind("step ");
@@ -110,10 +113,11 @@ std::string sessionStatus()
     return phase;
 }
 
-static int prepare(bool probe)
+static int prepare(int mode)
 {
     const pid_t owner = getpid();
-    const int out = open(logPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    const char* output = mode >= 2 ? "/data/storage/el2/base/haps/entry/files/orchard-services.log" : logPath;
+    const int out = open(output, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (out < 0) return 120;
     const auto child = fork();
     if (child == 0) {
@@ -125,7 +129,7 @@ static int prepare(bool probe)
         if (!so) _exit(123);
         const auto entry = reinterpret_cast<int (*)(int)>(dlsym(so, "RunOrchardPrepare"));
         if (!entry) _exit(124);
-        _exit(entry(probe ? 1 : 0));
+        _exit(entry(mode));
     }
     close(out);
     if (child < 0) return 125;
@@ -145,15 +149,23 @@ static int prepare(bool probe)
 
 std::string runPhone(int action)
 {
+    const bool lean = action == 4;
+    if (lean) action = 1;
     int expected = 0;
     if (!active.compare_exchange_strong(expected, action)) return "busy";
     stopped.store(false);
+    phonePrograms.store(0);
     struct Reset { ~Reset() { active.store(0); } } reset;
     if (action == 1) {
+        if (!access((std::string(files) + "/orchard-runtime/24B156/system/root/.system-volume").c_str(), R_OK)) {
+            const int result = prepare(lean ? 3 : 2);
+            if (stopped.load()) return "stopped";
+            if (result) return "services exit=" + std::to_string(result);
+        }
         auto note = nativeTrial(2);
         return stopped.load() ? "stopped" : "boot " + note;
     }
-    int result = prepare(action == 3);
+    int result = prepare(action == 3 ? 1 : 0);
     if (result == 42 && !stopped.load()) {
         active.store(4);
         bool ok = false;
@@ -161,7 +173,7 @@ std::string runPhone(int action)
         if (stopped.load()) return "stopped";
         if (!ok) return "format " + note;
         active.store(2);
-        result = prepare(false);
+        result = prepare(0);
     }
     if (stopped.load()) return "stopped";
     if (!result) return action == 3 ? "verified" : "installed";
@@ -224,6 +236,7 @@ std::string nativeTrial(int mode, bool* success)
             if (!ready) continue;
             if (ready < 0 || !(wait.revents & POLLIN) ||
                 recv(sockets[0], &report, sizeof report, MSG_TRUNC) != sizeof report) break;
+            if (mode == 2) phonePrograms.store(report.phonePrograms);
             done = report.stage == Stage::Failed || report.stage == Stage::Exited;
         }
     }

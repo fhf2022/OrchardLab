@@ -129,3 +129,85 @@ index cb7d4c5..71c72e8 100644
  #endif
    if (wait_battery || wait_wifi) {
      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+diff --git a/kernel/proc.cpp b/kernel/proc.cpp
+index ea5c4e6..6c2d1c6 100644
+--- a/kernel/proc.cpp
++++ b/kernel/proc.cpp
+@@ -1929,6 +1929,13 @@ static void clear_assumed_identity();
+   if (exec_start) {
+     const auto enter = honguo::monotonicUs();
+     const char* leaf = strrchr(resolved, '/');
++    if (identity::phone() && honguo::cache_text::history) {
++      const char* name = leaf ? leaf + 1 : resolved;
++      const unsigned bit = !strcmp(name, "launchd") ? 1 : !strcmp(name, "fsck") ? 2 :
++                           !strcmp(name, "mount") ? 4 : !strcmp(name, "SpringBoard") ? 8 :
++                           !strcmp(name, "backboardd") ? 16 : 0;
++      if (bit) honguo::cache_text::history->phonePrograms.fetch_or(bit, std::memory_order_relaxed);
++    }
+     logf("host-exec ms=%llu host=%d guest=%d loadUs=%llu holdUs=%llu setupUs=%llu beforePtKiB=%d ptKiB=%d program=%s",
+          enter / 1000, getpid(), self().pid, loaded - exec_start, resumed - loaded, enter - resumed,
+          before_pt, honguo::pageTablesKiB(), leaf ? leaf + 1 : resolved);
+@@ -2319,6 +2326,17 @@ int oom_score_adj(const char* path, bool suspended) {
+   const std::string_view gp(path);
+ #ifdef __OHOS__
+   if (!suspended && identity::mac() && honguo::sessionUi(gp)) return 0;
++  // On first boot SpringBoard waits synchronously for these services.
++  // Class them between the existing foreground (0) and ordinary daemon
++  // (300) classes. They remain reclaimable ahead of the actual UI.
++  if (!suspended && identity::phone()) {
++    const auto base = gp.substr(gp.rfind('/') + 1);
++    if (base == "biometrickitd" || base == "chronod" || base == "nanoregistryd" ||
++        base == "profiled" || base == "MobileGestaltHelper" || base == "com.apple.datamigrator" ||
++        base == "installd" || base == "containermanagerd_system" || base == "dasd" ||
++        base == "systemstatusd")
++      return 150;
++  }
+ #endif
+   if (is_webkit_helper(gp)) return 200;  // on macOS in an .xpc, not an extension
+   if (gp.find(".appex/") != std::string_view::npos) return 500;
+@@ -5020,6 +5038,21 @@ bool start_time_of(int32_t pid, int64_t* sec, int32_t* usec) {
+ }
+ 
+ trap::Sys setsid() {
++#ifdef __OHOS__
++  // A phone has no host controlling terminal. Keep its Darwin sessions in
++  // the existing proc table so the supervisor can reap the whole boot as
++  // one group, including services that outlive the launchd leader.
++  if (identity::phone()) {
++    shm::Hold h(g->lock);
++    Proc& me = self();
++    if (me.pid != 1) {
++      for (const auto& p : g->procs)
++        if (p.used && p.pgid == me.pid) return trap::Sys::fail(d::EPERM_);
++    }
++    me.sid = me.pgid = me.pid;
++    return trap::Sys::ok(static_cast<uint64_t>(me.pid));
++  }
++#endif
+   pid_t r = ::setsid();
+   if (r < 0) {
+     const int saved_errno = errno;
+@@ -5061,6 +5094,23 @@ trap::Sys setpgid(int32_t gpid, int32_t gpgid) {
+     if (!target || target->exited) return trap::Sys::fail(d::ESRCH_);
+     // The first guest process can lead a session without leading its host's.
+     if (target->sid == target->pid) return trap::Sys::fail(d::EPERM_);
++#ifdef __OHOS__
++    if (identity::phone()) {
++      if (target != &self() && target->ppid != self().pid) return trap::Sys::fail(d::ESRCH_);
++      if (target->sid != self().sid) return trap::Sys::fail(d::EPERM_);
++      bool member = target_gpgid == target_gpid;
++      if (!member) {
++        for (const auto& p : g->procs)
++          if (p.used && !p.exited && p.pgid == target_gpgid && p.sid == target->sid) {
++            member = true;
++            break;
++          }
++      }
++      if (!member) return trap::Sys::fail(d::EPERM_);
++      target->pgid = target_gpgid;
++      return trap::Sys::ok();
++    }
++#endif
+     target_hpid = target->host_pid;
+     if (target_gpgid == target_gpid) {
+       target_hpgid = target->host_pid;

@@ -99,3 +99,27 @@
  	// A scratch directory of its own: a system booted on this root keeps its state in the
  	// root's directory, and this run must not touch it.
  	scratch := filepath.Join(filepath.Dir(root), "fwprep-scratch")
+--- a/launchd.go
++++ b/launchd.go
+@@ -657,7 +657,7 @@
+ 	watch := isWatch(root)
+ 	vision := isVision(root)
+ 	appCryptex := watch || hasAppCryptex(root)
+-	wantStamp := launchdPruneStamp(root)
++	wantStamp := orchardStamp(launchdPruneStamp(root))
+ 	current := stampErr == nil && string(stamp) == wantStamp
+ 	if origErr == nil {
+ 		if current {
+@@ -713,7 +713,11 @@
+ 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
+ 	// without them, whatever happens after this.
+ 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch && !vision {
+-		ownJobs(root, lds)
++		if orchardLean {
++			orchardLeanJobs(lds)
++		} else {
++			ownJobs(root, lds)
++		}
+ 	}
+ 
+ 	out, err := plist.Marshal(doc, plist.BinaryFormat)

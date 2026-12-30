@@ -4,7 +4,7 @@
 
 [原生启动与补丁对照](docs/honguo.md) · [技术选择与参考项目](docs/port.md) · [手机验证记录](docs/phone.md)
 
-**当前主线**  在 PLR-AL30 的签名调试 HAP 中，通过鸿果的原生会话调用 iDroid 用户态内核。使用 iPhone14,7、iOS 27.2.1、24B156 的原始 dyld 和 arm64e 共享缓存。手机已在虚拟磁盘完成 newfs_apfs 和系统卷安装。PID 1 launchd 成功启动 fsck、mount、SpringBoard 和 backboardd，显示通道已收到来自系统的白苹果首帧。桌面、触控和应用启动仍待实测。没有使用卓易通、Android 容器或 APK。
+**当前主线**  在 PLR-AL30 的签名调试 HAP 中，通过鸿果的原生会话调用 iDroid 用户态内核。使用 iPhone14,7、iOS 27.2.1、24B156 的原始 dyld 和 arm64e 共享缓存。手机已在虚拟磁盘完成 newfs_apfs 和系统卷安装。PID 1 launchd 成功启动 fsck、mount、SpringBoard 和 backboardd，显示通道已收到来自系统的白苹果首帧。精简配置已进入 SpringBoard 主屏幕，点击设置后出现 Preferences 进程，窗口仍待确认。没有使用卓易通、Android 容器或 APK。
 
 ## 在手机上复现
 
@@ -14,7 +14,9 @@ Windows 主机使用 PowerShell 7、DevEco Studio 及其本地 SDK、Git、Pytho
 2. 执行 `./scripts/test-phone.ps1 -Target '<手机 HDC 标识>'`。脚本会检查机型类别、安装本项目的签名调试包并运行诊断。如将目标标识保存在忽略跟踪的 `out/phone.local`，后续可以省略参数。
 3. 执行 `python -B scripts/fetch-phone.py`。通过上游下载器解析苹果固件的 ZIP 目录，只在用户 Downloads 下的 `OrchardLab/members-24B156` 写入四个所需组件。已存在的不同文件会保留并报错。
 4. 执行 `./scripts/sync-firmware.ps1 -Target '<手机 HDC 标识>'`。核对每个组件的 SHA-256。点“检查卷”验证设备树和 OS 卷首块，点“安装系统”运行原版 fwprep。第一次安装需要联网，HAP 只声明普通联网权限。安装期间请保留当前应用和 HDC 连接。
-5. 点“启动系统”进入原生会话。停止按钮只停止来宾。显示服务连接、收到图像和进入桌面是三个独立状态。屏幕内容和输入实测决定是否通过桌面验收。
+5. “启动系统”采用上游标准服务。“精简启动”从同一份原始服务定义生成离线配置，适用于资源紧张的手机，减少部分硬件、音频和云端服务。两种配置共用一个数据盘。停止按钮只停止来宾。显示服务连接、收到图像和进入桌面是三个独立状态。屏幕内容和输入实测决定是否通过桌面验收。
+
+6. 已安装系统时，在应用前台运行 `./scripts/test-boot.ps1 -Target '<手机 HDC 标识>' -Lean` 交叉核对主窗口、SpringBoard 里程碑和原生帧记录。对已运行的会话改用 `-Observe`。增加 `-MinFrames 2` 可排除只有单帧的会话，这项检查不替代桌面验收。
 
 ### 目录与诊断
 

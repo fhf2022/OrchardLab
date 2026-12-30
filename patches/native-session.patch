@@ -1,8 +1,17 @@
 diff --git a/app/entry/src/main/cpp/macos/panel.cpp b/app/entry/src/main/cpp/macos/panel.cpp
-index 2dd5cc2..6a06fc3 100644
+index 2dd5cc2..7cf5c50 100644
 --- a/app/entry/src/main/cpp/macos/panel.cpp
 +++ b/app/entry/src/main/cpp/macos/panel.cpp
-@@ -37,7 +37,9 @@ struct Worker {
+@@ -1,5 +1,8 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ #include "panel.h"
++#ifdef ORCHARD_PHONE
++#include <hilog/log.h>
++#endif
+ #include "aqua.h"
+ #include "audio_link.h"
+ #include "disk_broker.h"
+@@ -37,7 +40,9 @@ struct Worker {
      // and notifications from the surface callback with channel.
      std::optional<PanelWake> wake;
      audio::Link sound;
@@ -12,7 +21,23 @@ index 2dd5cc2..6a06fc3 100644
      std::thread thread;
      ~Worker() { stop(); }
  };
-@@ -138,7 +140,9 @@ void start(const std::string &home)
+@@ -70,6 +75,15 @@ void receive(int fd, const PanelWake &wake)
+                 }
+ #endif
+                 panelSize.store((decoder.frame.width << 16) | decoder.frame.height);
++#ifdef ORCHARD_PHONE
++                const auto prev = presented.load();
++                if ((!prev || (prev == 1 && decoder.frames > 1) || prev / 120 != decoder.frames / 120 ||
++                    (decoder.frames == firstVariedFrame.load() && prev != decoder.frames)))
++                    OH_LOG_Print(LOG_APP, LOG_INFO, 0x3100, "OrchardPanel",
++                        "guest width=%{public}u height=%{public}u frames=%{public}u varied=%{public}u",
++                        unsigned(decoder.frame.width), unsigned(decoder.frame.height),
++                        unsigned(decoder.frames), firstVariedFrame.load());
++#endif
+                 presented.store(decoder.frames);
+                 decoder.dirty = false;
+             }
+@@ -138,7 +152,9 @@ void start(const std::string &home)
      running.store(true);
      worker.thread = std::thread(listenPanel, home + "/panel.sock", std::cref(*worker.wake));
      worker.sound.start(home);
@@ -22,7 +47,7 @@ index 2dd5cc2..6a06fc3 100644
  }
  
  void stop()
-@@ -147,7 +151,9 @@ void stop()
+@@ -147,7 +163,9 @@ void stop()
      if (!worker.thread.joinable()) return;
      worker.wake->notify();
      worker.sound.stop();
@@ -33,7 +58,7 @@ index 2dd5cc2..6a06fc3 100644
      std::lock_guard guard(channel);
      worker.wake.reset();
 diff --git a/app/entry/src/main/cpp/macos/session.h b/app/entry/src/main/cpp/macos/session.h
-index 1a5b744..c063c78 100644
+index 1a5b744..9003c61 100644
 --- a/app/entry/src/main/cpp/macos/session.h
 +++ b/app/entry/src/main/cpp/macos/session.h
 @@ -10,7 +10,7 @@ inline constexpr char kChild[] = "libhonguo_ikernel.so:RunHonguoSession";
@@ -54,11 +79,19 @@ index 1a5b744..c063c78 100644
  }
  inline bool isSessionMode(Mode mode)
  {
+@@ -54,6 +54,7 @@ struct Report {
+     int32_t exitCode = -1;
+     int32_t signal = 0;
+     int32_t pid = -1;
++    uint32_t phonePrograms = 0;
+     uint64_t peakRssKiB = 0;
+     uint64_t bytes = 0;
+     uint64_t files = 0;
 diff --git a/app/entry/src/main/cpp/macos/supervisor.cpp b/app/entry/src/main/cpp/macos/supervisor.cpp
-index a26e539..f9171f6 100644
+index a26e539..8011aab 100644
 --- a/app/entry/src/main/cpp/macos/supervisor.cpp
 +++ b/app/entry/src/main/cpp/macos/supervisor.cpp
-@@ -119,6 +119,22 @@ int arguments(const Request &request, const char *dir, Scratch &scratch, std::ve
+@@ -119,6 +119,26 @@ int arguments(const Request &request, const char *dir, Scratch &scratch, std::ve
          if (!mkdtemp(path.data())) return errno;
          scratch.path = path;
      }
@@ -74,14 +107,18 @@ index a26e539..f9171f6 100644
 +        const std::string home = installed ? base + "/system" : base;
 +        args = {"ikernel", "--root", home + "/root", "--panel-port", "0",
 +                "--panel-socket", home + "/panel.sock", "--audio-socket", home + "/audio.sock",
-+                "--touch-rotate", "0", "--log", installed ? "frames,missing" : "load,missing",
++                "--touch-rotate", "0",
++                // Same 390x844 point layout and CPU option as iDroid Kernel.java.
++                "--phone-display", "780x1688@2", "--system-env", "CA_DISABLE_ASYNCHRONOUS=1",
++                "--log", installed ? "frames" : "load,missing",
++                "--only", "SpringBoard",
 +                "/sbin/launchd"};
 +        return 0;
 +    }
      if (request.mode == Mode::Fixture) {
  #ifdef HONGUO_TEST_ROOT
          root = scratch.path + "/root";
-@@ -310,11 +326,11 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
+@@ -310,15 +330,15 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
      if (int error = output.openPipe()) return error;
      if (int error = log.openPipe()) return error;
      pressure::Monitor monitor{request.limits};
@@ -95,7 +132,12 @@ index a26e539..f9171f6 100644
  #endif
          if (int error = desktopMemory(monitor, report, &log, true)) return error;
      }
-@@ -347,6 +363,8 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
+-    cache_text::Session textCache(request.mode == Mode::Desktop, detailed);
++    cache_text::Session textCache(request.mode == Mode::Desktop || request.mode == Mode::IOS, detailed);
+     const pid_t owner = getpid();
+     const pid_t pid = fork();
+     if (pid < 0) return errno;
+@@ -347,6 +367,8 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
      output.closeWriter();
      log.closeWriter();
  #ifdef HONGUO_TEST_ROOT
@@ -104,7 +146,7 @@ index a26e539..f9171f6 100644
      if (request.mode == Mode::Metal) log.diagnostics.beginTrace(std::string(dir) + "/honguo-metal.log");
  #endif
      report.pid = pid;
-@@ -391,7 +409,7 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
+@@ -391,19 +413,22 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
                  error = ECANCELED;
              }
          }
@@ -113,6 +155,46 @@ index a26e539..f9171f6 100644
              const auto now = Clock::now();
              error = desktopMemory(monitor, report, &log, now >= nextTrace);
              if (now >= nextTrace) nextTrace = now + std::chrono::seconds(1);
+             nextSample = now + std::chrono::milliseconds(50);
+         }
+ #ifdef HONGUO_TEST_ROOT
+-        if (request.mode == Mode::Desktop && Clock::now() >= nextReport) {
++        if ((request.mode == Mode::Desktop || request.mode == Mode::IOS) && Clock::now() >= nextReport) {
++            if (request.mode == Mode::IOS && cache_text::history)
++                report.phonePrograms = cache_text::history->phonePrograms.load(std::memory_order_relaxed);
+             publish(fd, report);
+             nextReport = Clock::now() + std::chrono::seconds(2);
+         }
+ #endif
+-        if (request.mode != Mode::Desktop && Clock::now() > deadline) error = ETIMEDOUT;
++        if (request.mode != Mode::Desktop && request.mode != Mode::IOS && Clock::now() > deadline)
++            error = ETIMEDOUT;
+         if (error) break;
+     }
+     // Clean up the session group before reaping its leader, even on a
+@@ -419,7 +444,7 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
+     if (WIFSIGNALED(status)) report.signal = WTERMSIG(status);
+     if (usage.ru_maxrss > 0) report.peakRssKiB = usage.ru_maxrss;
+ #ifdef HONGUO_TEST_ROOT
+-    if (request.mode == Mode::Desktop) {
++    if (request.mode == Mode::Desktop || request.mode == Mode::IOS) {
+         // Only wait4 knows the leader's status. Its supervisor returns
+         // normally after sending this report, including after a crash.
+         char line[224];
+diff --git a/app/ports/idroid/ohos/cache_history.h b/app/ports/idroid/ohos/cache_history.h
+index 6ab1eb0..8157ba2 100644
+--- a/app/ports/idroid/ohos/cache_history.h
++++ b/app/ports/idroid/ohos/cache_history.h
+@@ -31,6 +31,9 @@ struct History {
+     // not a kernel memory charge. Count moves separately from new copies.
+     std::atomic<unsigned> warmWindows{}, packed{}, activated{};
+     bool observe = false;
++    // Monotonic milestones for this boot only. A process entering a
++    // program does not imply that it stayed up or produced a frame.
++    std::atomic<uint32_t> phonePrograms{0};
+ 
+     void touch(size_t index)
+     {
 diff --git a/app/ports/idroid/ohos/cache_rebase.h b/app/ports/idroid/ohos/cache_rebase.h
 index 06b48e6..3332252 100644
 --- a/app/ports/idroid/ohos/cache_rebase.h
@@ -142,3 +224,17 @@ index 06b48e6..3332252 100644
              uint64_t value = base + target;
              if (item >> 63) {
                  const uint64_t diversity = (item >> 34) & 0xffff;
+diff --git a/app/ports/idroid/ohos/footprint.h b/app/ports/idroid/ohos/footprint.h
+index 88b37e1..08cff9d 100644
+--- a/app/ports/idroid/ohos/footprint.h
++++ b/app/ports/idroid/ohos/footprint.h
+@@ -37,7 +37,8 @@ inline int pageTablesKiB()
+ inline void traceFootprint(const char *stage)
+ {
+ #ifdef HONGUO_DEBUG_FAULTS
+-    if (!::idroid::log_on(::idroid::Log::kLoad) || !cache_text::history || cache_text::leader != getpid()) return;
++    if ((!::idroid::log_on(::idroid::Log::kLoad) && !::idroid::log_on(::idroid::Log::kFrames)) ||
++        !cache_text::history || cache_text::leader != getpid()) return;
+     const int saved = errno;
+     unsigned tables = 0, shared = 0, anon = 0, files = 0, rss = 0, maps = 0;
+     if (FILE *status = fopen("/proc/self/status", "re")) {
