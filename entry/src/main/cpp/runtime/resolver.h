@@ -28,6 +28,7 @@ class Resolver {
 public:
     explicit Resolver(const Cache& cache) : cache(cache) {}
     unsigned missingWeak = 0, edges = 0;
+    const auto& libraries() const { return loaded; }
     size_t imageCount() const { return loaded.size(); }
     bool load(const Image& root);
     Match lookup(std::string_view library, std::string_view name, Symbol& out) const;

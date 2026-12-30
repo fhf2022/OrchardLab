@@ -11,7 +11,10 @@ target_link_libraries(orchard PRIVATE libace_napi.z.so child_process hilog_ndk.z
 add_subdirectory("${ROOT}/vendor/idroid" kernel)
 target_sources(ikernel PRIVATE probe.cpp runtime/mapping.cpp runtime/cache.cpp runtime/image.cpp runtime/boot.cpp
     runtime/trie.cpp runtime/chains.cpp runtime/resolver.cpp
+    runtime/slides.cpp
     runtime/diagnostics.cpp)
+# The debug package also walks all v5 chains in the optional local runtime.
+set_source_files_properties(runtime/slides.cpp TARGET_DIRECTORY ikernel PROPERTIES COMPILE_OPTIONS "-O2")
 # Compile only our small freestanding fixture. No Apple SDK, firmware or device tools.
 get_filename_component(LLVM_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)
 find_program(FIXTURE_CC clang HINTS "${LLVM_BIN}" NO_DEFAULT_PATH REQUIRED)

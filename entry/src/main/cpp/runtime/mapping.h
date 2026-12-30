@@ -36,6 +36,7 @@ public:
     int map(uint64_t addr, uint64_t size, unsigned guestProt, int fd = -1, uint64_t offset = 0);
     bool clear();
     Bytes view(uint64_t addr, size_t count, unsigned required = 1) const;
+    const std::vector<Region>& regions() const { return ranges; }
     size_t count() const { return ranges.size(); }
 };
 }

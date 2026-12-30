@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "diagnostics.h"
 #include "boot.h"
-#include "resolver.h"
+#include "slides.h"
 #include "../layout.h"
 #include "vm.h"
 #include <cerrno>
@@ -71,6 +71,18 @@ std::vector<std::string> inspect()
             symbol.provider == cache.lookup("/usr/lib/system/libsystem_kernel.dylib") &&
             resolver.lookup("/usr/lib/libSystem.B.dylib", "_OrchardMissing", symbol) == Match::Missing &&
             resolver.lookup("/missing", "_getpid", symbol) == Match::Missing, "alias · 2 negative");
+        Slides slides(cache);
+        const bool scanned = matched && slides.inspect(resolver, boot.inCache);
+        const auto& stats = slides.stats;
+        check("slidepages", scanned && cache.slides.size() == 18 && stats.pages == 37866 && stats.nonempty == 28179,
+            to_string(cache.slides.size()) + " v5 · " + to_string(stats.pages) + " pages");
+        check("slidechains", scanned && stats.pointers == 32163879 && stats.authenticated == 12102541 &&
+            stats.tagged == 101733, to_string(stats.pointers) + " sites · " + to_string(stats.authenticated) + " auth");
+        check("slideguard", scanned && stats.outside == 37 && !stats.selectedOutside,
+            to_string(stats.outside) + " outside · " + to_string(stats.selectedOutside) + " in launch set");
+        check("slidelaunch", scanned && stats.selectedAuth && stats.selectedPointers > stats.selectedAuth,
+            to_string(stats.selectedPages) + " pages · " + to_string(stats.selectedPointers) + " sites · " +
+            to_string(stats.selectedAuth) + " auth");
     }
     cache.images.clear();
     check("cachefree", cache.memory.clear() &&
