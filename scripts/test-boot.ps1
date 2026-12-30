@@ -6,6 +6,7 @@ param(
     [switch]$Lean,
     [switch]$Observe,
     [switch]$StopAfter,
+    [switch]$RequireStartup,
     [ValidateRange(1,10000)][int]$MinFrames = 1,
     [ValidateRange(5,1800)][int]$TimeoutSeconds = 180
 )
@@ -76,13 +77,17 @@ try {
                 Write-Host $state.Trim()
                 $last = $state
             }
-            if ($state -match '(\d+) × (\d+) +· +(\d+) 帧 +· +已启动 SpringBoard' -and [int]$Matches[3] -ge $MinFrames) {
+            if ($state -match '(\d+) × (\d+) +· +(\d+) 帧 +· +(已启动 SpringBoard|SpringBoard 启动完成)' -and
+                [int]$Matches[3] -ge $MinFrames -and (!$RequireStartup -or $Matches[4] -eq 'SpringBoard 启动完成')) {
                 $width = $Matches[1]
                 $height = $Matches[2]
                 $frames = $Matches[3]
                 $line = Get-GuestFrameLog $window.Process
                 if ($line -and $line -ne $previous -and $line -match "guest width=$width height=$height frames=(\d+) varied=1\b") {
-                    Write-Output "ARM64 guest displayed $width x $height, $frames frame(s). This test does not verify Home."
+                    if ($RequireStartup) {
+                        Write-Output 'SpringBoard finishedstartup notification received for this session.'
+                    }
+                    Write-Output "ARM64 guest displayed $width x $height, $frames frame(s). Check the actual display and touch separately."
                     $pass = $true
                     break
                 }
@@ -90,7 +95,7 @@ try {
         }
         Start-Sleep -Milliseconds 2000
     } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
-    if (!$pass) { throw 'No matching guest display evidence before timeout.' }
+    if (!$pass) { throw 'No matching guest display or requested startup evidence before timeout.' }
 } finally {
     if ($seen -and $StopAfter) {
         Stop-BootSession

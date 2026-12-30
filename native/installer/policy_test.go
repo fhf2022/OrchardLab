@@ -27,17 +27,18 @@ func TestSetupRefresh(t *testing.T) {
 
 func TestServiceVersionRoundTrip(t *testing.T) {
 	defer func() { orchardLean = false }()
-	const standard = "p1-2-v43\n"
-	if orchardStamp(standard) != standard {
-		t.Fatal("changed upstream cache identity")
+	const original = "p1-2-v43\n"
+	standard := orchardStamp(original)
+	if standard == original || standard == orchardStamp("p1-2-v44\n") {
+		t.Fatal("standard must invalidate old unified-daemon caches")
 	}
 	orchardLean = true
-	local := orchardStamp(standard)
-	if local == standard || local != orchardStamp(standard) || local == orchardStamp("p1-2-v44\n") {
+	local := orchardStamp(original)
+	if local == standard || local != orchardStamp(original) || local == orchardStamp("p1-2-v44\n") {
 		t.Fatal("local cache stamp must track its upstream policy")
 	}
 	orchardLean = false
-	if orchardStamp(standard) != standard {
+	if orchardStamp(original) != standard {
 		t.Fatal("standard mode must invalidate the local cache")
 	}
 }

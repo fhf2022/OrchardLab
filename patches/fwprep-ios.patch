@@ -123,3 +123,15 @@
  	}
  
  	out, err := plist.Marshal(doc, plist.BinaryFormat)
+@@ -1005,7 +1009,10 @@
+ 	services, _ := mdns["MachServices"].(map[string]any)
+ 	const service = "com.apple.dnssd.service"
+ 
+-	if _, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon")); daemonErr == nil {
++	// An upgraded volume may still contain the previous arm64 build.
++	// Use the original split jobs when the arm64e installer is present.
++	_, splitErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-installd"))
++	if _, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon")); daemonErr == nil && splitErr != nil {
+ 		takeDnssd := services != nil
+ 		want := daemonJob(takeDnssd)
+ 		if takeDnssd && services[service] != nil {

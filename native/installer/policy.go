@@ -15,15 +15,16 @@ func orchardNeedsSetupRefresh(prefs map[string]any) bool {
 }
 
 func orchardStamp(version string) string {
-	if !orchardLean {
-		return version
+	suffix := "+orchard-arm64e-1\n"
+	if orchardLean {
+		suffix = "+orchard-local-8\n"
 	}
-	return strings.TrimSuffix(version, "\n") + "+orchard-local-7\n"
+	return strings.TrimSuffix(version, "\n") + suffix
 }
 
 // Offline phone profile only. Keep first-boot migration, system security,
-// the original DNS-SD provider and the widget pipeline. Leave out the
-// optional arm64 companion and its DNS-SD takeover on the arm64e cache.
+// the original DNS-SD provider and the widget pipeline. The separate
+// iDroid DNS helper is included in the standard profile only.
 // Hardware, audio and sync services are available in standard mode.
 func orchardFilter(jobs map[string]any, protected, eager map[string]bool, program func(map[string]any) string) int {
 	omitted := 0

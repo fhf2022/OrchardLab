@@ -71,7 +71,7 @@ void requestStop()
 
 static std::string tail(const char* path)
 {
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return {};
     const auto size = lseek(fd, 0, SEEK_END);
     char buf[4096];
@@ -92,7 +92,15 @@ std::string sessionStatus()
     if (action == 4) return "newfs";
     if (action == 1) {
         const auto steps = phonePrograms.load();
-        if (steps & 8) return "已启动 SpringBoard";
+        if (steps & 8) {
+            // idroid-installd writes this after SpringBoard posts
+            // com.apple.springboard.finishedstartup. The preparer removes
+            // the previous session's marker before the guest starts.
+            static constexpr char ready[] = "/data/storage/el2/base/haps/entry/files/orchard-runtime/"
+                "24B156/system/root/private/var/idroid/home-ready";
+            if (tail(ready) == "1\n") return "SpringBoard 启动完成";
+            return "已启动 SpringBoard";
+        }
         if (steps & 16) return "已启动 backboardd";
         if (steps & 4) return "挂载系统卷";
         if (steps & 2) return "检查文件系统";

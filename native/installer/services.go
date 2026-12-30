@@ -11,6 +11,8 @@ import (
 
 func orchardLeanJobs(jobs map[string]any) {
 	omitted := orchardFilter(jobs, launchdCoreKeepLabels, launchdEagerLabels, jobProgram)
+	// iDroid's arm64e installer also relays the SpringBoard startup notification.
+	jobs[installerJobKey] = installerJob()
 	fmt.Printf("jobs omitted=%d kept=%d\n", omitted, len(jobs))
 }
 
@@ -110,6 +112,9 @@ func orchardServices(lean bool) error {
 	if err := orchardCheck(root); err != nil {
 		return err
 	}
+	if err := orchardGuests(root); err != nil {
+		return err
+	}
 	if err := orchardBootPreferences(root); err != nil {
 		return err
 	}
@@ -126,8 +131,30 @@ func orchardServices(lean bool) error {
 		return err
 	}
 	jobs, ok := binaryLaunchdJobs(filepath.Join(dir, "launchd.plist"))
-	if !ok || !hasNativeJobs(jobs) || (jobs[daemonJobKey] != nil) == lean {
+	if !ok || !hasNativeJobs(jobs) || jobs[daemonJobKey] != nil || jobs[installerJobKey] == nil ||
+		(jobs[dnsJobKey] != nil) == lean {
 		return errors.New("invalid phone services")
+	}
+	// As in iDroid's HomeReady.forget, a prior session is never evidence
+	// for the next one. Only remove the producer's two-byte ready marker.
+	volume, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer volume.Close()
+	const ready = "private/var/idroid/home-ready"
+	if st, err := volume.Lstat(ready); err == nil {
+		if !st.Mode().IsRegular() || st.Size() != 2 {
+			return errors.New("unexpected startup marker")
+		}
+		if data, err := volume.ReadFile(ready); err != nil || string(data) != "1\n" {
+			return errors.New("invalid startup marker")
+		}
+		if err := volume.Remove(ready); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 	fmt.Printf("step services-ready jobs=%d\n", len(jobs))
 	return nil

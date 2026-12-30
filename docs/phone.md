@@ -316,3 +316,11 @@ Clang 和 ld64.lld 分别生成 iOS ARM64 可执行文件与 OrchardDraw.dylib�
 - 数据迁移程序会重写首次设置状态。对已由 fwprep 完成设置的虚拟设备，仅在两个完成标记仍有效且 SetupDone 被改回 false 时，用上游 mergePlist 恢复这一项。原数据盘和其他偏好保留。实测恢复后不运行诊断，启动页约 1 秒可操作，第 100 秒主屏幕已显示。
 - 可移除的系统应用在应用容器目录。将这些应用的主程序纳入前台规则，扩展和嵌套服务保持原优先级。修正前两次打开 Calculator 都收到信号 9。修正后从第二页 Utilities 打开，真机逐键点按 23 × 47 =，屏幕显示 1,081。上滑返回后进程被回收，重新打开有新的 PID，算式和结果仍在。此处的 Calculator 是来宾系统应用。HAP 独立的加法样本另作回归。
 - 早期采用统一辅助进程的版本，从 517 项精简服务切到 570 项标准服务，标准模式收到白苹果首帧，再切回精简模式收到 39 帧。两次精简服务文件 SHA-256 一致，原始文件也未变。每次结束后均只剩一个宿主进程。标准模式的普通 ARM64 辅助程序多次在同一地址触发 SIGILL。
+
+### arm64e 辅助程序与启动完成通知
+
+[原版构建脚本](https://github.com/tiann/iDroid/blob/a749a5a11c5b209576969e65f9df2eae7563145c/scripts/build-daemon.sh)将统一的 idroid-daemon 编译为普通 arm64。同一次上游构建同时提供 arm64e 的 idroid-installd 和 idroid-dns。现在校验原归档的 SHA-256 和这两份 Mach-O 的 CPU 类型，沿用 [fwprep 的分离服务](https://github.com/tiann/iDroid/blob/a749a5a11c5b209576969e65f9df2eae7563145c/tools/fwprep/launchd.go)配置。已有系统卷只增补缺少的文件，已存在且内容不同的同名文件会保留并报错。
+
+- 标准模式有 571 项，两个辅助进程一直运行至首帧，未复现统一进程的 SIGILL。第 41 秒记录 93 次进程意外退出。未验证网络解析、安装外部应用或标准模式桌面。
+- 精简模式有 518 项，保留原生 mDNSResponder，用上游 [idroid-installd](https://github.com/tiann/iDroid/blob/a749a5a11c5b209576969e65f9df2eae7563145c/guest/installer/idroid-installd.m) 监听 `com.apple.springboard.finishedstartup`。每次启动清理上一次的两字节标记，当前会话收到通知后生成 `private/var/idroid/home-ready`。实测收到通知时显示可能仍停留在第一帧。随后计数达到 23 帧，另以屏幕实测确认主屏幕出现。
+- `scripts/test-boot.ps1 -Lean -RequireStartup -MinFrames 2 -StopAfter` 可检查通知、原生显示记录和停止后的进程清理。需要手机已安装系统、启动页在前台。

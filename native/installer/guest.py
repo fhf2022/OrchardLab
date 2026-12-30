@@ -4,13 +4,15 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tarfile
 import zipfile
 
 FILES = {
-    "guest-daemon/idroid-daemon": "usr/libexec/idroid-daemon",
+    "guest-installer/idroid-installd": "usr/libexec/idroid-installd",
+    "guest-dns/idroid-dns": "usr/libexec/idroid-dns",
     "guest-audio/iDroidAudio.driver/iDroidAudio": "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver/iDroidAudio",
     "guest-audio/iDroidAudio.driver/Info.plist": "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver/Info.plist",
 }
@@ -30,7 +32,12 @@ def components(blob):
             if target in result or not item.isfile() or not 0 < item.size <= 32 << 20:
                 raise ValueError("invalid component: " + item.name)
             with tar.extractfile(item) as stream:
-                result[target] = stream.read()
+                data = stream.read()
+            if target.startswith("usr/libexec/"):
+                # Thin little-endian arm64e MH_EXECUTE from the pinned iOS workflow.
+                if len(data) < 32 or struct.unpack_from("<IIII", data) != (0xFEEDFACF, 0x0100000C, 0x80000002, 2):
+                    raise ValueError("expected a phone arm64e executable: " + item.name)
+            result[target] = data
     if set(result) != set(FILES.values()):
         raise ValueError("incomplete iOS guest components")
     return result
