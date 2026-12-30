@@ -2,7 +2,7 @@
 import orchard from 'liborchard.so';
 import { deviceInfo } from '@kit.BasicServicesKit';
 
-const runtimeKeys: string[] = ['runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree', 'dyld', 'launchd', 'linkdeps', 'chained', 'fixups', 'linkgraph', 'resolve', 'linkexports', 'linkscope', 'slidepages', 'slidechains', 'slideguard', 'slidelaunch', 'fiximage', 'fixcache', 'fixauth', 'dynamicguest', 'dynamiclibs', 'dynamicguard', 'dynamicbind', 'linkselect', 'dynamickernel', 'dynamicpid', 'bootstart', 'bootcompare', 'bootcpu', 'bootguard', 'bootipc', 'bootservices', 'bootrequest', 'boottest', 'bootcache', 'bootentry', 'bootheap', 'bootunload'];
+const runtimeKeys: string[] = ['runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree', 'dyld', 'launchd', 'linkdeps', 'chained', 'fixups', 'linkgraph', 'resolve', 'linkexports', 'linkscope', 'slidepages', 'slidechains', 'slideguard', 'slidelaunch', 'fiximage', 'fixcache', 'fixauth', 'dynamicguest', 'dynamiclibs', 'dynamicguard', 'dynamicbind', 'linkselect', 'dynamickernel', 'dynamicpid', 'bootstart', 'bootcompare', 'bootcpu', 'bootguard', 'bootipc', 'bootservices', 'bootrequest', 'boottest', 'bootcache', 'bootentry', 'bootheap', 'bootunload', 'bootretire', 'bootnoaccess', 'bootconfig', 'bootpost'];
 const labels: Map<string, string> = new Map<string, string>([
   ['support', 'AbilityKit 子进程能力查询'], ['library', '当前进程加载核心库'],
   ['image', '主程序地址预留'], ['stack', '主线程栈地址预留'], ['cache', '共享缓存区抽样'],
@@ -72,6 +72,10 @@ const labels: Map<string, string> = new Map<string, string>([
   ['bootentry', '磁盘版 dyld 向缓存版交接'],
   ['bootheap', '启动期间的来宾匿名页分配和回收'],
   ['bootunload', '缓存版 dyld 请求卸载独立映像'],
+  ['bootretire', '独立 dyld 的所有段均已卸载'],
+  ['bootnoaccess', '旧地址不可读、写、执行或重新赋权'],
+  ['bootconfig', '来宾配置与受限策略查询'],
+  ['bootpost', '缓存版独立运行到文件请求'],
   ['gueststack', '来宾栈与宿主栈切换'],
   ['processes', '来宾进程号与父进程号'], ['unbound', '退出后清除进程映射'],
   ['ports', '独立任务与跨任务发送权'], ['messages', '同名端口隔离与完整接收'],
@@ -421,7 +425,7 @@ struct Index {
           Row() {
             Text('果园实验室').fontColor('#133D33').fontSize(26).fontWeight(FontWeight.Bold)
             Blank()
-            Text('P24').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+            Text('P25').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
           }.width('100%')
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}  ·  原生 HAP`)
             .fontSize(14).fontColor('#536963')

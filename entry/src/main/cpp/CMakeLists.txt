@@ -17,9 +17,10 @@ target_sources(ikernel PRIVATE probe.cpp runtime/mapping.cpp runtime/cache.cpp r
     runtime/selector.cpp
     runtime/kernel_calls.cpp
     runtime/a64.cpp runtime/startup.cpp runtime/a64_test.cpp "${ROOT}/tests/a64-check.S"
+    runtime/startup_bus.cpp runtime/startup_services.cpp
     runtime/diagnostics.cpp)
 # The debug package also walks all v5 chains in the optional local runtime.
-set_source_files_properties(runtime/slides.cpp runtime/startup.cpp TARGET_DIRECTORY ikernel PROPERTIES COMPILE_OPTIONS "-O2")
+set_source_files_properties(runtime/slides.cpp runtime/startup.cpp runtime/startup_bus.cpp TARGET_DIRECTORY ikernel PROPERTIES COMPILE_OPTIONS "-O2")
 # Callers require HWCAP_PACA before entering this translation unit.
 set_source_files_properties(runtime/relocation.cpp runtime/selector.cpp runtime/a64.cpp TARGET_DIRECTORY ikernel PROPERTIES COMPILE_OPTIONS "-O2;-march=armv8.3-a")
 # Compile only our small freestanding fixture. No Apple SDK, firmware or device tools.

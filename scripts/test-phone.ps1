@@ -100,9 +100,9 @@ function Invoke-OrchardCheck($WarmWindow) {
         for ($i = 0; $i -lt $lines.Count; ++$i) {
             if ($lines[$i] -match '^info\|start\|') {
                 $first = -1
-                if ($lines[$i] -match '^info\|start\|P24-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
+                if ($lines[$i] -match '^info\|start\|P25-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
             }
-            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P24') {
+            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P25') {
                 $report = $lines[$first..$i]
                 if (!($report -match '^fail\|' | Where-Object { $_ -notin $controls })) {
                     Assert-NewFrame $previousFrame $WarmWindow
@@ -120,7 +120,7 @@ $checks = @('page','abi','atomics','self','macho','invalid','mapped','overlap',
     'kernelargs','stacklimits','client','gateway','reply','guard','fork','workers','ipc','private','reaped',
     'disconnect','arena','recycle','unmap','ports','messages','rights','retry','guest','launch','badarg','imports',
     'binding','bindguard','interactive','frames','surfaces','seeds','retired','handoff','stream','authreturn','processes','unbound','gueststack','stdout','dylib','hello','terminal')
-$runtimeChecks = @('runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree', 'dyld', 'launchd', 'linkdeps', 'chained', 'fixups', 'linkgraph', 'resolve', 'linkexports', 'linkscope', 'slidepages', 'slidechains', 'slideguard', 'slidelaunch', 'fiximage', 'fixcache', 'fixauth', 'dynamicguest', 'dynamiclibs', 'dynamicguard', 'dynamicbind', 'linkselect', 'dynamickernel', 'dynamicpid', 'bootstart', 'bootcompare', 'bootcpu', 'bootguard', 'bootipc', 'bootservices', 'bootrequest', 'boottest', 'bootcache', 'bootentry', 'bootheap', 'bootunload')
+$runtimeChecks = @('runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree', 'dyld', 'launchd', 'linkdeps', 'chained', 'fixups', 'linkgraph', 'resolve', 'linkexports', 'linkscope', 'slidepages', 'slidechains', 'slideguard', 'slidelaunch', 'fiximage', 'fixcache', 'fixauth', 'dynamicguest', 'dynamiclibs', 'dynamicguard', 'dynamicbind', 'linkselect', 'dynamickernel', 'dynamicpid', 'bootstart', 'bootcompare', 'bootcpu', 'bootguard', 'bootipc', 'bootservices', 'bootrequest', 'boottest', 'bootcache', 'bootentry', 'bootheap', 'bootunload', 'bootretire', 'bootnoaccess', 'bootconfig', 'bootpost')
 $controls = @('fail|child|NCP=16010004','fail|address|errno=17')
 if ($RequireOriginal) {
     $checks += @('child','address','transport')

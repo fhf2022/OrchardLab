@@ -422,8 +422,7 @@ bool Cpu::step(uint32_t op)
         x[d] = address;
     } else if ((op & 0xffffc000) == 0xdac10000 || (op & 0xfedff800) == 0xd61f0800) {
         return auth(op);
-    } else if ((op & 0xffe0fc00) == 0x4ea01c00 || (op & 0xffe0fc00) == 0x4e201c00 ||
-               (op & 0xffe0fc00) == 0x6e201c00 || (op & 0xffe0fc00) == 0x4e601c00 ||
+    } else if ((op & 0xdf20fc00) == 0x4e201c00 || (op & 0xfffffc00) == 0x6e205800 ||
                (op & 0xffe0fc00) == 0x6e203400 || (op & 0xffe0fc00) == 0x6e203c00 ||
                (op & 0xffe0fc00) == 0x6e208c00 || (op & 0xfffffc00) == 0x4e209800) {
         const auto m = (op >> 16) & 31;
@@ -434,6 +433,11 @@ bool Cpu::step(uint32_t op)
                 case 0x4e201c00: v[d][i] = a & b; break;
                 case 0x6e201c00: v[d][i] = a ^ b; break;
                 case 0x4e601c00: v[d][i] = a & ~b; break;
+                case 0x4ee01c00: v[d][i] = a | ~b; break;
+                case 0x6e601c00: v[d][i] = (v[d][i] & a) | (~v[d][i] & b); break;
+                case 0x6ea01c00: v[d][i] = (b & a) | (~b & v[d][i]); break;
+                case 0x6ee01c00: v[d][i] = (~b & a) | (b & v[d][i]); break;
+                case 0x6e205800: v[d][i] = ~a; break;
                 case 0x6e203400: v[d][i] = a > b ? 255 : 0; break;
                 case 0x6e203c00: v[d][i] = a >= b ? 255 : 0; break;
                 case 0x6e208c00: v[d][i] = a == b ? 255 : 0; break;
@@ -476,8 +480,38 @@ bool Cpu::step(uint32_t op)
         uint64_t value = get(n);
         if (op >> 31) v[d].fill(0);
         memcpy(v[d].data() + (op >> 31 ? 0 : 8), &value, 8);
-    } else if ((op & 0xfffffc00) == 0x4e010c00) {
-        v[d].fill(uint8_t(get(n)));
+    } else if ((op & 0xbfe0f400) == 0x0e000400) { // DUP general register / element
+        const unsigned lane = (op >> 16) & 31, bytes = (op >> 30) & 1 ? 16 : 8;
+        if (!(lane & 15)) return false;
+        const unsigned width = 1u << std::countr_zero(lane);
+        if (width >= bytes) return false;
+        auto value = get(n);
+        if (!(op & 0x800)) memcpy(&value, v[n].data() + (lane - width) / 2, width);
+        v[d].fill(0);
+        for (unsigned i = 0; i < bytes; i += width) memcpy(v[d].data() + i, &value, width);
+    } else if ((op & 0xbf20fc00) == 0x2e204400) { // USHL
+        const unsigned width = 1u << ((op >> 22) & 3), bytes = (op >> 30) & 1 ? 16 : 8;
+        if (width >= bytes) return false;
+        const auto m = (op >> 16) & 31;
+        for (unsigned i = 0; i < bytes; i += width) {
+            uint64_t value = 0;
+            memcpy(&value, v[n].data() + i, width);
+            const int shift = int8_t(v[m][i]);
+            if (shift >= int(width * 8) || shift <= -int(width * 8)) value = 0;
+            else value = shift < 0 ? value >> -shift : value << shift;
+            memcpy(v[d].data() + i, &value, width);
+        }
+        if (bytes == 8) std::fill(v[d].begin() + 8, v[d].end(), 0);
+    } else if ((op & 0xbf20bc00) == 0x0e001800) { // UZP1, UZP2
+        const unsigned width = 1u << ((op >> 22) & 3), bytes = (op >> 30) & 1 ? 16 : 8;
+        if (width >= bytes) return false;
+        auto a = v[n], b = v[(op >> 16) & 31];
+        v[d].fill(0);
+        const unsigned off = op & 0x4000 ? width : 0;
+        for (unsigned i = 0; i < bytes / 2; i += width) {
+            memcpy(v[d].data() + i, a.data() + 2 * i + off, width);
+            memcpy(v[d].data() + bytes / 2 + i, b.data() + 2 * i + off, width);
+        }
     } else if ((op & 0xbf3ffc00) == 0x0e212800) { // XTN, XTN2
         const unsigned width = 1u << ((op >> 22) & 3), offset = (op >> 30) & 1 ? 8 : 0;
         if (width > 4) return false;

@@ -112,6 +112,11 @@ std::vector<std::string> inspect()
         check("bootheap", startup.allocated && startup.allocated == startup.released,
             to_string(startup.released) + " / " + to_string(startup.allocated) + " released");
         check("bootunload", startup.unload, startup.stop);
+        check("bootretire", startup.retired == 7, to_string(startup.retired) + " / 7");
+        check("bootnoaccess", startup.isolated && startup.retiredPages == 89,
+            to_string(startup.retiredPages) + " × 16 KiB · guard");
+        check("bootconfig", startup.config && startup.processInfo, "sysctl · sandbox · restricted");
+        check("bootpost", startup.firstFile, to_string(startup.steps) + " A64 · open");
         Selectors selectors;
         const bool chosen = fixed && selectors.run(cache, resolver, result);
         check("linkselect", chosen && selectors.finished == 2 && selectors.reads == 2,

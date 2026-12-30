@@ -8,6 +8,8 @@ struct Startup {
     unsigned steps = 0, calls = 0, returns = 0, services = 0, stores = 0;
     bool tookStack = false;
     std::string stop;
+    unsigned retired = 0, retiredPages = 0;
+    bool isolated = false, processInfo = false, config = false, firstFile = false;
     bool task = false, dispatched = false, detached = false;
     unsigned reply = 0;
     unsigned firstSteps = 0, protectedPages = 0, entropyCalls = 0, cacheQueries = 0;
