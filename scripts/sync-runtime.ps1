@@ -9,7 +9,8 @@ param(
 # Layout of dyld_cache_header / dyld_subcache_entry from mach-o/dyld_cache_format.h.
 # Only accept the split arm64e cache used by the pinned device and build.
 $bundle = 'cn.fhf.orchardlab'
-$base = 'data/storage/el2/base/haps/entry/files/orchard-runtime/24B156'
+$base = 'data/storage/el2/base/haps/entry/files/orchard-runtime/24B156/root'
+$ImageRoot = (Get-Item -LiteralPath $ImageRoot).FullName.TrimEnd('\')
 $cache = Join-Path $ImageRoot 'System\Library\Caches\com.apple.dyld\dyld_shared_cache_arm64e'
 function Get-Header([string]$Path, [int]$Length) {
     $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
@@ -52,11 +53,17 @@ for ($index = 1; $index -le 81; $index++) {
 }
 # Publish the main index last. HAP updates keep the verified split files in place.
 $files += Get-Item -LiteralPath $cache
-if (!$VerifyOnly) { Invoke-Sandbox "mkdir -p $base" | Out-Null }
+if (!$VerifyOnly) {
+    Invoke-Sandbox "mkdir -p $base/sbin $base/usr/lib $base/System/Library/Caches/com.apple.dyld" | Out-Null
+}
 $sent = 0
 $checked = 0
 foreach ($file in $files) {
-    $remote = "$base/$($file.Name)"
+    $relative = $file.FullName.Substring($ImageRoot.Length).Replace('\','/')
+    if ($relative -cnotmatch '^/(sbin/launchd|usr/lib/dyld|System/Library/Caches/com\.apple\.dyld/dyld_shared_cache_arm64e[.a-z0-9]*)$') {
+        throw "Unsafe runtime path: $relative"
+    }
+    $remote = "$base$relative"
     $sha = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
     $current = Invoke-Sandbox "if [ -f $remote ]; then sha256sum $remote; else echo MISSING; fi"
     if ($current -eq 'MISSING') {

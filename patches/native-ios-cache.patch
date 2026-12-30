@@ -1,0 +1,127 @@
+diff --git a/kernel/loader.cpp b/kernel/loader.cpp
+index db09f24..5a42762 100644
+--- a/kernel/loader.cpp
++++ b/kernel/loader.cpp
+@@ -83,6 +83,12 @@ struct WrMap {
+ 
+ char g_cache_dir[256];
+ 
++#ifdef __OHOS__
++// Both firmware sets are unmodified arm64e inputs. The iPhone keeps its
++// iOS personality, system paths, allocator layout and process model.
++static bool nativeCache() { return identity::mac() || identity::phone(); }
++#endif
++
+ // The cache's executable mappings, and the regions next to them that hold PACGA stubs
+ // (reserve_pacga_regions). Inherited across fork and kept across exec with the cache.
+ constexpr int kMaxExecMaps = 192;
+@@ -382,7 +388,7 @@ void map_cache_file(const char* host_path, bool first) {
+     // dyld_hw_tpro in apple[]).
+     void* r;
+ #ifdef __OHOS__
+-    if (identity::mac() && cm.init_prot == 5 && !(cm.max_prot & 2) &&
++    if (nativeCache() && cm.init_prot == 5 && !(cm.max_prot & 2) &&
+         honguo::cache_text::track(cm.addr, cm.size)) {
+       r = mmap(reinterpret_cast<void*>(cm.addr), cm.size, PROT_READ, MAP_PRIVATE | MAP_FIXED,
+                fd, static_cast<off_t>(cm.file_off));
+@@ -403,7 +409,7 @@ void map_cache_file(const char* host_path, bool first) {
+         honguo::cache_text::eligible(cm.addr, cm.size) &&
+         honguo::cache_read::linkEdit.remember(host_path, cache_st, cm.addr, cm.size, cm.file_off))
+       honguo::cache_read::linkEdit.pinned = honguo::cache_pins::files.keep(fd, fileport::kPrivate);
+-    if ((cm.max_prot & 2) && identity::mac()) {
++    if ((cm.max_prot & 2) && nativeCache()) {
+       if (int e = honguo::cache_image::stage(fd, r, cm.size, cm.file_off, to_host_prot(cm.init_prot),
+                                              g_cache.base, g_cache.size))
+         fatal("cache relocation %s: %s", host_path, strerror(e));
+@@ -800,7 +806,7 @@ bool is_tsd_read(uint32_t insn) {
+   const uint32_t rd = insn & 31;
+ #ifdef __OHOS__
+   // The native Mac cache still contains the original TPIDRRO_EL0 instructions.
+-  if (identity::mac()) return (insn & kMrsTpidrMask) == 0xD53BD060u && rd != 31;
++  if (nativeCache()) return (insn & kMrsTpidrMask) == 0xD53BD060u && rd != 31;
+ #endif
+   return (insn & 0xFFFFFFE0u) == kMovFromX18 && rd != 18 && rd != 31;
+ }
+@@ -888,7 +894,7 @@ bool read_tsd_index(int dir, int map, TSDSites& sites, [[maybe_unused]] bool ori
+   }
+ #ifdef __OHOS__
+   honguo::cache_text::IndexWindow view;
+-  if (original && count && identity::mac()) {
++  if (original && count && nativeCache()) {
+     const auto& src = g_exec_sources[map];
+     view.inspect(src.host_path.c_str(), src.device, src.inode, src.file_off, r.lo, r.hi - r.lo,
+                  honguo::cache_image::enabled);
+@@ -900,7 +906,7 @@ bool read_tsd_index(int dir, int map, TSDSites& sites, [[maybe_unused]] bool ori
+     if (pc >= g_corecrypto.lo && pc < g_corecrypto.hi) continue;
+     // Cache overlays may have replaced a site since preparation.
+ #ifdef __OHOS__
+-    if (identity::mac()) {
++    if (nativeCache()) {
+       if (view.word(pc) != (0xD53BD060u | reg)) {
+         sites.clear();
+         return false;
+@@ -1010,7 +1016,7 @@ void patch_tsd_reads(int dir, const std::vector<vm::Range>& legacy, std::vector<
+     if (!indexed.empty() || read_tsd_index(dir, i, sites)) {
+       // Share a stub allocation across the images of each executable mapping.
+ #ifdef __OHOS__
+-      if (identity::mac()) {
++      if (nativeCache()) {
+         // Keep cold, file-backed text out of launchd's anonymous VMAs.
+         // Pages already changed by the loader still take the eager path.
+         sites.erase(std::remove_if(sites.begin(), sites.end(), [](const auto& site) {
+@@ -1037,6 +1043,15 @@ void patch_tsd_reads(int dir, const std::vector<vm::Range>& legacy, std::vector<
+         const uint32_t insn = *reinterpret_cast<const uint32_t*>(pc);
+         if (is_tsd_read(insn)) sites.emplace_back(pc, insn & 31);
+       }
++#ifdef __OHOS__
++      // A raw iOS cache may not have an installer index yet. Feed the
++      // original section walk through the same demand pager as the index.
++      if (nativeCache()) {
++        sites.erase(std::remove_if(sites.begin(), sites.end(), [](const auto& site) {
++          return honguo::cache_text::deferThreadRead(site.first, site.second);
++        }), sites.end());
++      }
++#endif
+       patch_tsd_sites(sites);
+     }
+ #ifdef __OHOS__
+@@ -1069,7 +1084,7 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
+                    strcmp(name, "/System/Library/Frameworks/IOKit.framework/IOKit") == 0);
+     const bool is_pthread = strcmp(name, "/usr/lib/system/libsystem_pthread.dylib") == 0;
+ #ifdef __OHOS__
+-    const bool do_tsd = identity::mac() ? !indexed && strcmp(name, kCoreCrypto) != 0 : is_tsd_library(name);
++    const bool do_tsd = nativeCache() ? !indexed && strcmp(name, kCoreCrypto) != 0 : is_tsd_library(name);
+ #else
+     const bool do_tsd = is_tsd_library(name);
+ #endif
+@@ -1412,7 +1427,7 @@ void map_shared_cache(const char* guest_dir) {
+   std::vector<TSDSites> cpu_reads;
+   std::vector<TSDSites> indexed;
+ #ifdef __OHOS__
+-  if (identity::mac()) {
++  if (nativeCache()) {
+     // A complete, validated index makes the legacy walk of every image
+     // redundant. Touching those scattered headers on OHOS leaves several
+     // MiB of page tables per process even after MADV_DONTNEED.
+@@ -1650,7 +1665,7 @@ void reset_and_map_shared_cache(const char* guest_dir) {
+         if (r == MAP_FAILED)
+           fatal("remap %s @%#llx: %s", g_wr_files[f], (unsigned long long)wm.addr, strerror(errno));
+ #ifdef __OHOS__
+-        if (identity::mac()) {
++        if (nativeCache()) {
+           if (int e = honguo::cache::rebase(fd, r, wm.size, wm.file_off, to_host_prot(wm.init_prot),
+                                              g_cache.base, g_cache.size))
+             fatal("cache relocation %s: %s", g_wr_files[f], strerror(e));
+diff --git a/kernel/main.cpp b/kernel/main.cpp
+index cb7d4c5..224d1ac 100644
+--- a/kernel/main.cpp
++++ b/kernel/main.cpp
+@@ -433,7 +433,7 @@ int main(int argc, char** argv) {
+   vm::reserve_all();
+ #ifdef __OHOS__
+   honguo::traceFootprint("reserve");
+-  honguo::cache_image::enabled = identity::mac() && !scratch;
++  honguo::cache_image::enabled = (identity::mac() && !scratch) || (identity::phone() && first_pid == 1);
+ #endif
+   if (wait_battery || wait_wifi) {
+     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);

@@ -13,6 +13,8 @@
 #include <memory>
 #include <string>
 
+namespace orchard { std::string nativeTrial(int); std::string nativeLayout(); }
+
 namespace {
 using Clock = std::chrono::steady_clock;
 // Only N-API completion and surface callbacks touch the last verified frame.
@@ -73,6 +75,11 @@ void execute(napi_env, void* opaque)
         return;
     }
     job.add("info|start|P27-" + std::to_string(Clock::now().time_since_epoch().count()));
+    job.add("info|nativemap|" + orchard::nativeLayout());
+    job.add("info|honguo|" + orchard::nativeTrial(false));
+    job.add("info|nativeios|" + orchard::nativeTrial(1));
+    if (!access("/data/storage/el2/base/haps/entry/files/orchard-runtime/24B156", R_OK))
+        job.add("info|nativelaunch|" + orchard::nativeTrial(2));
     using CheckSupport = bool (*)();
     auto supported = reinterpret_cast<CheckSupport>(dlsym(RTLD_DEFAULT, "OH_Ability_IsNativeChildProcessSupported"));
     if (supported) job.add(supported() ? "info|support|true" : "info|support|false");

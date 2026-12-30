@@ -45,9 +45,9 @@ const char* Boot::prepare(int dir, const Cache& cache)
     constexpr uint64_t loadAt = 0x104000000ull;
     const auto& exe = program.image;
     const auto& ld = loader.image;
-    if (!program.read(dir, "launchd", 2) || exe.linker != "/usr/lib/dyld" || exe.base != kGuestLo)
+    if (!program.read(dir, "sbin/launchd", 2) || exe.linker != "/usr/lib/dyld" || exe.base != kGuestLo)
         return "launchd header";
-    if (!loader.read(dir, "dyld", 7) || ld.installName != exe.linker || ld.base)
+    if (!loader.read(dir, "usr/lib/dyld", 7) || ld.installName != exe.linker || ld.base)
         return "dyld header";
     if (!inCache.fromCache(cache.memory, cache.dyld) || inCache.type != ld.type ||
         inCache.installName != ld.installName || !inCache.uuid.same(ld.uuid) ||

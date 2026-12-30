@@ -14,7 +14,7 @@ try {
         if (!$zip.GetEntry($required).Length) { throw "Missing $required" }
     }
     if ($zip.Entries.FullName -match '(\.(apk|dex|ipa|ipsw|dmg|aea|p12|p7b)$)|(^|/)(rootfs/|dyld_shared_cache_[^/]*$|dyld$|launchd$)') { throw 'Unexpected payload' }
-    foreach ($name in @('liborchard.so','libikernel.so')) {
+    foreach ($name in @('liborchard.so','libikernel.so','libhonguo_ikernel.so')) {
         $item = $zip.GetEntry("libs/arm64-v8a/$name")
         if (!$item.Length) { throw "Missing $name" }
         $proc = [Diagnostics.Process]::new()
@@ -50,6 +50,11 @@ try {
                     throw 'Signed guest code/table layout changed.'
                 }
                 foreach ($symbol in @('OrchardProbe','OrchardHostCheck','OrchardSum','OrchardHello')) {
+                    if ($elf -notmatch "GLOBAL\s+DEFAULT\s+\d+\s+$symbol\b") { throw "Missing export: $symbol" }
+                }
+            }
+            if ($name -eq 'libhonguo_ikernel.so') {
+                foreach ($symbol in @('RunHonguoSession','RunOrchardPhone')) {
                     if ($elf -notmatch "GLOBAL\s+DEFAULT\s+\d+\s+$symbol\b") { throw "Missing export: $symbol" }
                 }
             }

@@ -7,7 +7,7 @@
 #include <vector>
 
 namespace orchard::runtime {
-inline constexpr char runtimeDir[] = "/data/storage/el2/base/haps/entry/files/orchard-runtime/24B156";
+inline constexpr char runtimeDir[] = "/data/storage/el2/base/haps/entry/files/orchard-runtime/24B156/root";
 
 struct File {
     int fd;

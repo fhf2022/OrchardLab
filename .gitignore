@@ -6,6 +6,7 @@
 /vendor/
 /references/
 /out/
+/entry/libs/arm64-v8a/libhonguo_ikernel.so
 /signing/
 /build-profile.json5
 /local.properties

@@ -134,8 +134,11 @@ bool Cache::index(Bytes h)
     return lookup("/usr/lib/dyld") == dyld && memory.view(entry, 4, 5);
 }
 
-bool Cache::load(int dir)
+bool Cache::load(int root)
 {
+    File folder(root, "System/Library/Caches/com.apple.dyld", true);
+    const auto dir = folder.fd;
+    if (dir < 0) { step = "cache folder"; return false; }
     cursor = kSharedRegionBase;
     if (!loadFile(dir, mainName, {})) return false;
     const auto h = memory.view(kSharedRegionBase, bytes);

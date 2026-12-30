@@ -1,0 +1,69 @@
+diff --git a/app/entry/src/main/cpp/macos/session.h b/app/entry/src/main/cpp/macos/session.h
+index 1a5b744..30a997f 100644
+--- a/app/entry/src/main/cpp/macos/session.h
++++ b/app/entry/src/main/cpp/macos/session.h
+@@ -10,7 +10,7 @@ inline constexpr char kChild[] = "libhonguo_ikernel.so:RunHonguoSession";
+ inline constexpr char kImage[] = "macImage";
+ inline constexpr char kInstaller[] = "libhonguo_installer.so:RunHonguoInstaller";
+ inline constexpr char kRefresh[] = "libhonguo_installer.so:RunHonguoRefresh";
+-enum class Mode : int32_t { Fixture = 1, Echo, Desktop, Install, Shell, Graphics, Metal };
++enum class Mode : int32_t { Fixture = 1, Echo, Desktop, Install, Shell, Graphics, Metal, IOS };
+ inline bool needsGraphics(Mode mode)
+ {
+     return mode == Mode::Desktop || mode == Mode::Metal;
+@@ -20,7 +20,7 @@ inline bool isGuestMode(Mode mode)
+ #if defined(HONGUO_TEST_ROOT) && defined(HONGUO_VGPU)
+     if (mode == Mode::Metal) return true;
+ #endif
+-    return mode == Mode::Fixture || mode == Mode::Echo || mode == Mode::Desktop || mode == Mode::Shell;
++    return mode == Mode::IOS || mode == Mode::Fixture || mode == Mode::Echo || mode == Mode::Desktop || mode == Mode::Shell;
+ }
+ inline bool isSessionMode(Mode mode)
+ {
+diff --git a/app/entry/src/main/cpp/macos/supervisor.cpp b/app/entry/src/main/cpp/macos/supervisor.cpp
+index a26e539..3dfa541 100644
+--- a/app/entry/src/main/cpp/macos/supervisor.cpp
++++ b/app/entry/src/main/cpp/macos/supervisor.cpp
+@@ -119,6 +119,11 @@ int arguments(const Request &request, const char *dir, Scratch &scratch, std::ve
+         if (!mkdtemp(path.data())) return errno;
+         scratch.path = path;
+     }
++    if (request.mode == Mode::IOS) {
++        args = {"ikernel", "--root", scratch.path + "/root", "--panel-port", "0",
++                "--log", "load,missing", "/sbin/launchd"};
++        return 0;
++    }
+     if (request.mode == Mode::Fixture) {
+ #ifdef HONGUO_TEST_ROOT
+         root = scratch.path + "/root";
+@@ -310,11 +315,11 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
+     if (int error = output.openPipe()) return error;
+     if (int error = log.openPipe()) return error;
+     pressure::Monitor monitor{request.limits};
+-    if (request.mode == Mode::Desktop) {
++    if (request.mode == Mode::Desktop || request.mode == Mode::IOS) {
+         if (!request.limits.valid()) return EINVAL;
+         report.memory.limits = monitor.limits;
+ #ifdef HONGUO_TEST_ROOT
+-        log.diagnostics.beginTrace(std::string(dir) + "/honguo-boot.log");
++        if (request.mode == Mode::Desktop) log.diagnostics.beginTrace(std::string(dir) + "/honguo-boot.log");
+ #endif
+         if (int error = desktopMemory(monitor, report, &log, true)) return error;
+     }
+@@ -347,6 +352,7 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
+     output.closeWriter();
+     log.closeWriter();
+ #ifdef HONGUO_TEST_ROOT
++    if (request.mode == Mode::IOS) log.diagnostics.beginTrace(std::string(dir) + "/orchard-boot.log");
+     if (request.mode == Mode::Metal) log.diagnostics.beginTrace(std::string(dir) + "/honguo-metal.log");
+ #endif
+     report.pid = pid;
+@@ -391,7 +397,7 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
+                 error = ECANCELED;
+             }
+         }
+-        if (!error && request.mode == Mode::Desktop && Clock::now() >= nextSample) {
++        if (!error && (request.mode == Mode::Desktop || request.mode == Mode::IOS) && Clock::now() >= nextSample) {
+             const auto now = Clock::now();
+             error = desktopMemory(monitor, report, &log, now >= nextTrace);
+             if (now >= nextTrace) nextTrace = now + std::chrono::seconds(1);

@@ -3,6 +3,7 @@
 Push-Location $ProjectRoot
 try {
     & "$PSScriptRoot\prepare.ps1"
+    & "$PSScriptRoot\build-native.ps1"
     Invoke-Checked ohpm.bat @('install','--cache',"$ProjectRoot\out\ohpm")
     Invoke-Checked hvigorw.bat @('--mode','module','-p','product=default','-p','module=entry@default','-p','buildMode=debug','assembleHap','--no-daemon')
     & "$PSScriptRoot\check-hap.ps1"
