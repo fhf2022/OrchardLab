@@ -2,7 +2,7 @@
 import orchard from 'liborchard.so';
 import { deviceInfo } from '@kit.BasicServicesKit';
 
-const runtimeKeys: string[] = ['runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree', 'dyld', 'launchd', 'linkdeps', 'chained', 'fixups', 'linkgraph', 'resolve', 'linkexports', 'linkscope', 'slidepages', 'slidechains', 'slideguard', 'slidelaunch', 'fiximage', 'fixcache', 'fixauth', 'dynamicguest', 'dynamiclibs', 'dynamicguard', 'dynamicbind'];
+const runtimeKeys: string[] = ['runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree', 'dyld', 'launchd', 'linkdeps', 'chained', 'fixups', 'linkgraph', 'resolve', 'linkexports', 'linkscope', 'slidepages', 'slidechains', 'slideguard', 'slidelaunch', 'fiximage', 'fixcache', 'fixauth', 'dynamicguest', 'dynamiclibs', 'dynamicguard', 'dynamicbind', 'linkselect'];
 const labels: Map<string, string> = new Map<string, string>([
   ['support', 'AbilityKit 子进程能力查询'], ['library', '当前进程加载核心库'],
   ['image', '主程序地址预留'], ['stack', '主线程栈地址预留'], ['cache', '共享缓存区抽样'],
@@ -44,7 +44,7 @@ const labels: Map<string, string> = new Map<string, string>([
   ['fixups', '两份独立镜像的链式修正记录'],
   ['linkgraph', '传递依赖与缺失的弱依赖'],
   ['resolve', '主程序导入的符号地址'],
-  ['linkexports', '转导出与待执行的解析函数'],
+  ['linkexports', '转导出和动态解析函数'],
   ['linkscope', '库别名与缺失符号拒绝'],
   ['slidepages', '共享缓存第 5 版重定位表'],
   ['slidechains', '全量重定位记录和认证标记'],
@@ -57,6 +57,7 @@ const labels: Map<string, string> = new Map<string, string>([
   ['dynamiclibs', '通过共享缓存定位三个导入'],
   ['dynamicguard', '拒绝不完整或错误的绑定信息'],
   ['dynamicbind', '两个进程首次调用与私有绑定表'],
+  ['linkselect', '动态解析函数的解释执行与返回地址核对'],
   ['gueststack', '来宾栈与宿主栈切换'],
   ['processes', '来宾进程号与父进程号'], ['unbound', '退出后清除进程映射'],
   ['ports', '独立任务与跨任务发送权'], ['messages', '同名端口隔离与完整接收'],
@@ -374,7 +375,7 @@ struct Index {
           Row() {
             Text('果园实验室').fontColor('#133D33').fontSize(26).fontWeight(FontWeight.Bold)
             Blank()
-            Text('P19').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+            Text('P20').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
           }.width('100%')
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}  ·  原生 HAP`)
             .fontSize(14).fontColor('#536963')

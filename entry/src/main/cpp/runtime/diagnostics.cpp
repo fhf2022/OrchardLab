@@ -2,6 +2,7 @@
 #include "diagnostics.h"
 #include "boot.h"
 #include "slides.h"
+#include "selector.h"
 #include <sys/auxv.h>
 #include <asm/hwcap.h>
 #include "../layout.h"
@@ -66,7 +67,7 @@ std::vector<std::string> inspect()
         check("resolve", matched && !result.optional && result.weak == 1 && result.symbols.size() == 707,
             to_string(result.symbols.size()) + " / 707 · " + to_string(result.optional) + " unresolved");
         check("linkexports", result.reexports == 603 && result.deferred == 2,
-            to_string(result.reexports) + " re-exports · " + to_string(result.deferred) + " deferred");
+            to_string(result.reexports) + " re-exports · " + to_string(result.deferred) + " resolvers");
         Symbol symbol;
         check("linkscope", cache.lookup("/usr/lib/libc.dylib") == cache.lookup("/usr/lib/libSystem.B.dylib") &&
             resolver.lookup("/usr/lib/libc.dylib", "_getpid", symbol) == Match::Found &&
@@ -87,17 +88,22 @@ std::vector<std::string> inspect()
             to_string(stats.selectedAuth) + " auth");
         const bool hardware = getauxval(AT_HWCAP) & HWCAP_PACA;
         Relocations placed, pages;
-        const bool staged = scanned && hardware &&
+        const bool fixed = scanned && hardware && slides.materialize(pages);
+        Selectors selectors;
+        const bool chosen = fixed && selectors.run(cache, resolver, result);
+        check("linkselect", chosen && selectors.finished == 2 && selectors.reads == 2,
+            to_string(selectors.finished) + " / 2 · " + to_string(selectors.steps) +
+            " A64 · " + to_string(selectors.reads) + " loads");
+        const bool staged = chosen &&
             placed.apply(cache, boot.memory, boot.loader.image, boot.pc - boot.loader.image.entry, loader, {}) &&
             placed.apply(cache, boot.memory, exe, 0, main, result);
         check("fiximage", staged && placed.updated == 4304 && placed.authenticated == 1956 &&
-            placed.deferred != 0, to_string(placed.updated) + " private · " +
+            placed.deferred == 0, to_string(placed.updated) + " private · " +
             to_string(placed.authenticated) + " auth · " + to_string(placed.deferred) + " stub sites");
-        const bool fixed = staged && slides.materialize(pages);
         check("fixcache", fixed && pages.updated == stats.selectedPointers &&
             pages.authenticated == stats.selectedAuth, to_string(pages.updated) + " private · " +
             to_string(pages.authenticated) + " auth");
-        check("fixauth", fixed && placed.signedCode && placed.signedData && pages.signedCode &&
+        check("fixauth", staged && placed.signedCode && placed.signedData && pages.signedCode &&
             pages.signedData, "IA + DA · " + to_string(placed.authenticated + pages.authenticated));
     }
     cache.images.clear();
