@@ -15,6 +15,8 @@ File::File(int parent, const char* name, bool directory)
     struct stat s{};
     if (!fstat(fd, &s) && S_ISREG(s.st_mode) && s.st_size > 0) {
         length = static_cast<uint64_t>(s.st_size);
+        inode = s.st_ino;
+        device = static_cast<uint32_t>(s.st_dev);
         return;
     }
     close(fd);
@@ -37,8 +39,10 @@ bool File::read(void* out, size_t bytes, uint64_t offset) const
     return true;
 }
 
-int Space::map(uint64_t addr, uint64_t size, unsigned guestProt, int fd, uint64_t offset)
+int Space::map(uint64_t addr, uint64_t size, unsigned guestProt, int fd, uint64_t offset, unsigned maximum)
 {
+    if (!maximum) maximum = guestProt;
+    if ((guestProt & ~maximum) || (maximum & ~7u) || (maximum & 6u) == 6u) return EINVAL;
     if (!size || (addr | size | offset) % kPage || addr < kGuestLo || addr >= kAllocHint ||
         size > kAllocHint - addr || (guestProt && !(guestProt & 1))) return EINVAL;
     const int flags = MAP_PRIVATE | MAP_FIXED_NOREPLACE | (fd < 0 ? MAP_ANONYMOUS | MAP_NORESERVE : 0);
@@ -52,8 +56,18 @@ int Space::map(uint64_t addr, uint64_t size, unsigned guestProt, int fd, uint64_
     if (fd >= 0) madvise(p, size, MADV_RANDOM);
     auto at = std::lower_bound(ranges.begin(), ranges.end(), addr,
         [](const Region& r, uint64_t a) { return r.start < a; });
-    ranges.insert(at, {addr, addr + size, guestProt, !guestProt});
+    ranges.insert(at, {addr, addr + size, guestProt, maximum, !guestProt});
     return 0;
+}
+
+bool Space::privateDataPage(uint64_t page) const
+{
+    if (page % kPage) return false;
+    auto at = std::upper_bound(ranges.begin(), ranges.end(), page,
+        [](uint64_t a, const Region& r) { return a < r.start; });
+    if (at == ranges.begin()) return false;
+    const auto& r = *--at;
+    return !r.guard && r.maximum == 3 && page < r.end && kPage <= r.end - page;
 }
 
 Bytes Space::view(uint64_t addr, size_t count, unsigned required) const

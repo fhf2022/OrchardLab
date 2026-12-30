@@ -180,6 +180,7 @@ bool Cpu::execute(uint32_t op)
 bool Cpu::regTransfer(unsigned d, uint64_t addr, unsigned size, bool load, bool vector,
                       bool sign, bool wide)
 {
+    if (!load) exclusiveBytes = 0;
     if (vector) {
         if (load) {
             v[d].fill(0);
@@ -203,8 +204,44 @@ bool Cpu::transfer(uint32_t op)
     bool vector = op & (1 << 26);
     uint64_t base = get(n, true);
     // No other virtual thread can interleave a private memory operation.
+    if ((op & 0x3fff7c00) == 0x085f7c00) { // LDXR / LDAXR
+        const auto bytes = 1u << kind;
+        if (base % bytes || !regTransfer(d, base, bytes, true, false)) return false;
+        exclusiveBytes = bytes;
+        exclusiveAddress = base;
+        return true;
+    }
+    if ((op & 0x3fe07c00) == 0x08007c00) { // STXR / STLXR
+        const auto bytes = 1u << kind, rs = (op >> 16) & 31;
+        if (base % bytes || (rs != 31 && (rs == d || rs == n))) return false;
+        const bool matched = exclusiveBytes == bytes && exclusiveAddress == base;
+        exclusiveBytes = 0;
+        if (matched && !regTransfer(d, base, bytes, false, false)) return false;
+        put(rs, !matched);
+        return true;
+    }
+    if ((op & 0xbfa07c00) == 0x08207c00) { // CASP, CASPA, CASPL, CASPAL
+        const unsigned rs = (op >> 16) & 31, bytes = 4u << kind;
+        if ((rs | d) & 1 || base % (2 * bytes)) return false;
+        exclusiveBytes = 0;
+        uint8_t expected[16]{}, desired[16]{}, value[16]{};
+        for (unsigned i = 0; i < 2; ++i) {
+            auto compare = get(rs + i), replace = get(d + i);
+            memcpy(expected + i * bytes, &compare, bytes);
+            memcpy(desired + i * bytes, &replace, bytes);
+        }
+        if (!bus.read(base, value, 2 * bytes)) return fail("atomic-load");
+        if (!memcmp(value, expected, 2 * bytes) && !bus.write(base, desired, 2 * bytes)) return fail("atomic-write");
+        for (unsigned i = 0; i < 2; ++i) {
+            uint64_t prior = 0;
+            memcpy(&prior, value + i * bytes, bytes);
+            put(rs + i, prior);
+        }
+        return true;
+    }
     if ((op & 0x3fa07c00) == 0x08a07c00) { // CAS, CASA, CASL, CASAL
         const auto rs = (op >> 16) & 31, bytes = 1u << kind;
+        exclusiveBytes = 0;
         uint64_t observed = 0, desired = get(d);
         if (base % bytes || !bus.read(base, &observed, bytes)) return fail("atomic-load");
         if (observed == (get(rs) & mask(bytes * 8)) && !bus.write(base, &desired, bytes))
@@ -215,6 +252,7 @@ bool Cpu::transfer(uint32_t op)
     if ((op & 0x3f200c00) == 0x38200000) { // atomic read-modify-write
         const auto src = get((op >> 16) & 31);
         const auto bytes = 1u << kind;
+        exclusiveBytes = 0;
         uint64_t old = 0, value = 0;
         if (base % bytes || !bus.read(base, &old, bytes)) return fail("atomic-load");
         switch ((op >> 12) & 15) {
@@ -363,14 +401,25 @@ bool Cpu::step(uint32_t op)
         if ((op & 0xfffffc1f) == 0xd65f0000) ++returns;
         pc = addr;
     } else if (op == 0xd4001001) {
+        exclusiveBytes = 0;
         ++services;
         if (!bus.service(x, flags)) return fail("service");
     } else if ((op & 0xfff00000) == 0xd5300000) {
         uint64_t sys = 0;
         if (!bus.systemRegister((op >> 5) & 65535, sys)) return fail("system-register");
         put(d, sys);
+    } else if ((op & 0xfffff0ff) == 0xd503305f) { // CLREX
+        exclusiveBytes = 0;
     } else if (op == 0xd503201f || op == 0xd5033fdf || op == 0xd5033bbf || op == 0xd50339bf) {
         // NOP / instruction and data barriers in this single-threaded model.
+    } else if ((op & 0xfffffbe0) == 0xdac143e0 && d != 31) {
+        // XPACI / XPACD are used for pointer comparisons. These do not
+        // implement AUT or authenticated branches, which always verify.
+        auto address = x[d];
+        if (op & 0x400) asm volatile("xpacd %0" : "+r"(address));
+        else asm volatile("xpaci %0" : "+r"(address));
+        if (!bus.pointer(address)) return fail("pointer-range");
+        x[d] = address;
     } else if ((op & 0xffffc000) == 0xdac10000 || (op & 0xfedff800) == 0xd61f0800) {
         return auth(op);
     } else if ((op & 0xffe0fc00) == 0x4ea01c00 || (op & 0xffe0fc00) == 0x4e201c00 ||
@@ -396,6 +445,12 @@ bool Cpu::step(uint32_t op)
         for (auto b : v[n]) value = (op & 65536) ? std::min(value, b) : std::max(value, b);
         v[d].fill(0);
         v[d][0] = value;
+    } else if ((op & 0xffe08400) == 0x6e000400) { // INS (element)
+        const unsigned lane = (op >> 16) & 31, source = (op >> 11) & 15;
+        if (!(lane & 15)) return false;
+        const unsigned width = 1u << std::countr_zero(lane);
+        if (source % width) return false;
+        memmove(v[d].data() + (lane - width) / 2, v[n].data() + source, width);
     } else if ((op & 0xbfe0fc00) == 0x0e003c00) { // UMOV
         auto lane = (op >> 16) & 31;
         if (!(lane & 15)) return false;
@@ -423,8 +478,42 @@ bool Cpu::step(uint32_t op)
         memcpy(v[d].data() + (op >> 31 ? 0 : 8), &value, 8);
     } else if ((op & 0xfffffc00) == 0x4e010c00) {
         v[d].fill(uint8_t(get(n)));
-    } else if ((op & 0xffffffe0) == 0x0f000400 || (op & 0xffffffe0) == 0x6f00e400 || (op & 0xffffffe0) == 0x4f00e400) {
-        v[d].fill(0);
+    } else if ((op & 0xbf3ffc00) == 0x0e212800) { // XTN, XTN2
+        const unsigned width = 1u << ((op >> 22) & 3), offset = (op >> 30) & 1 ? 8 : 0;
+        if (width > 4) return false;
+        auto input = v[n];
+        if (!offset) v[d].fill(0);
+        for (unsigned i = 0; i < 8; i += width)
+            memcpy(v[d].data() + offset + i, input.data() + 2 * i, width);
+    } else if ((op & 0x9ff80c00) == 0x0f000400) { // AdvSIMD integer modified immediate
+        const bool invert = (op >> 29) & 1;
+        const unsigned mode = (op >> 12) & 15, bytes = (op >> 30) & 1 ? 16 : 8;
+        const uint32_t imm = ((op >> 11) & 0xe0) | n;
+        if (mode == 15) return false;
+        uint64_t value = 0;
+        unsigned width = 4;
+        if (mode < 8) value = imm << (8 * (mode >> 1));
+        else if (mode < 12) {
+            width = 2;
+            value = imm << (8 * ((mode >> 1) & 1));
+        } else if (mode < 14) {
+            const unsigned shift = mode == 12 ? 8 : 16;
+            value = (imm << shift) | mask(shift);
+        } else if (invert) {
+            width = 8;
+            for (unsigned i = 0; i < 8; ++i)
+                if (imm & (1u << i)) value |= 255ull << (i * 8);
+        } else {
+            width = 1;
+            value = imm;
+        }
+        if (invert && mode != 14) value = ~value;
+        for (unsigned i = 0; i < bytes; ++i) {
+            auto part = uint8_t(value >> (8 * (i % width)));
+            if (mode < 12 && (mode & 1)) v[d][i] = invert ? v[d][i] & part : v[d][i] | part;
+            else v[d][i] = part;
+        }
+        if (bytes == 8) std::fill(v[d].begin() + 8, v[d].end(), 0);
     } else if ((op & 0x0a000000) == 0x08000000) {
         return transfer(op);
     } else if ((op & 0xfe000000) == 0xd4000000 || (op >> 24) == 0xd6) {
@@ -433,10 +522,11 @@ bool Cpu::step(uint32_t op)
     return true;
 }
 
-bool Cpu::run(unsigned limit)
+bool Cpu::run(unsigned limit, uint64_t until)
 {
     for (; steps < limit;) {
         stopped = pc;
+        if (until && pc == until) return true;
         if (pc & 3) return fail("alignment");
         auto word = bus.fetch(pc);
         if (!word) return fail("fetch");

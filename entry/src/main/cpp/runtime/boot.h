@@ -13,6 +13,6 @@ struct Boot {
     uint64_t pc = 0, sp = 0;
     const char* prepare(int directory, const Cache& cache);
 private:
-    bool buildStack();
+    bool buildStack(const Cache& cache);
 };
 }

@@ -12,8 +12,18 @@ struct TestBus final : Bus {
     Bytes fetch(uint64_t address) const override {
         return address < base ? Bytes{} : code.slice(address - base, 4);
     }
-    bool read(uint64_t, void*, size_t) override { return false; }
-    bool write(uint64_t, const void*, size_t) override { return false; }
+    static constexpr uint64_t slot = 0x20000;
+    std::array<uint64_t, 2> words{};
+    bool read(uint64_t addr, void* dst, size_t size) override {
+        if (addr != slot || size > sizeof words) return false;
+        memcpy(dst, words.data(), size);
+        return true;
+    }
+    bool write(uint64_t addr, const void* src, size_t size) override {
+        if (addr != slot || size > sizeof words) return false;
+        memcpy(words.data(), src, size);
+        return true;
+    }
     bool pointer(uint64_t) const override { return false; }
     bool systemRegister(uint32_t, uint64_t&) override { return false; }
     bool service(uint64_t*, uint32_t&) override { return false; }
@@ -42,6 +52,43 @@ unsigned compareNative()
         matches += check(a, x);
     }
     return matches;
+}
+
+unsigned checkMemoryOps()
+{
+    TestBus bus;
+    const auto run = [&](std::initializer_list<uint32_t> ops, uint64_t first, uint64_t second, uint64_t at = TestBus::slot) {
+        bus.words = {first, second};
+        bus.code = {reinterpret_cast<const uint8_t*>(ops.begin()), ops.size() * 4};
+        Cpu cpu{bus, TestBus::base, 0};
+        cpu.x[0] = 10;
+        cpu.x[1] = 20;
+        cpu.x[2] = 30;
+        cpu.x[3] = 40;
+        cpu.x[4] = at;
+        cpu.run(16);
+        return cpu;
+    };
+    // Encoded from local ARM64 test snippets. Check exclusive reservation,
+    // invalidation, pair width, comparison failure, alignment and lane overlap.
+    unsigned n = 0;
+    auto one = run({0x885f7c80, 0x88037c82, 0x88057c82}, 10, 20);
+    n += one.steps == 3 && one.x[0] == 10 && !one.x[3] && one.x[5] == 1 && bus.words[0] == 30;
+    auto clear = run({0xc85ffc80, 0xd5033f5f, 0xc803fc82}, 4, 7);
+    n += clear.steps == 3 && clear.x[0] == 4 && clear.x[3] == 1 && bus.words[0] == 4;
+    auto pair = run({0x48207c82}, 10, 20);
+    n += pair.x[0] == 10 && pair.x[1] == 20 && bus.words[0] == 30 && bus.words[1] == 40;
+    auto mismatch = run({0x48207c82}, 10, 21);
+    n += mismatch.x[0] == 10 && mismatch.x[1] == 21 && bus.words[0] == 10 && bus.words[1] == 21;
+    auto narrow = run({0x08207c82}, 10 | (20ull << 32), 5);
+    n += narrow.x[1] == 20 && bus.words[0] == (30 | (40ull << 32)) && bus.words[1] == 5;
+    auto unaligned = run({0x48207c82}, 10, 20, TestBus::slot + 4);
+    n += unaligned.steps == 1 && bus.words[0] == 10 && bus.words[1] == 20 && unaligned.returns == 0 &&
+        std::string_view(unaligned.reason) == "unsupported";
+    auto vector = run({0x4f004522, 0x0ea12843, 0x6e180463}, 0, 0);
+    const std::array<uint32_t, 4> expect{9u << 16, 9u << 16, 9u << 16, 9u << 16};
+    n += vector.steps == 3 && !memcmp(vector.v[3].data(), expect.data(), 16);
+    return n;
 }
 
 bool rejectsUnsupported()

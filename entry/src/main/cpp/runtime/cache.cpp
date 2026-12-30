@@ -4,6 +4,7 @@
 #include "macho.h"
 #include "vm.h"
 #include <array>
+#include <sys/mman.h>
 #include <cerrno>
 #include <cstdio>
 
@@ -44,6 +45,8 @@ bool Cache::loadFile(int dir, const std::string& name, Bytes record)
         if (!record.slice(0, 16).same(h.slice(88, 16)) || record.u64(16) >= size ||
             h.u64(begin) != kSharedRegionBase + record.u64(16)) return false;
     } else {
+        inode = f.inode;
+        device = f.device;
         size = h.u64(232);
         if (h.u64(begin) != kSharedRegionBase || !size || size > kAllocHint - kSharedRegionBase ||
             h.u64(504) != kPage || h.u64(496) != size - kPage) return false;
@@ -65,7 +68,7 @@ bool Cache::loadFile(int dir, const std::string& name, Bytes record)
             if (error) return false;
             ++holes;
         }
-        error = memory.map(addr, length, prot, f.fd, offset);
+        error = memory.map(addr, length, prot, f.fd, offset, max);
         if (error) return false;
         if (!j && !memory.view(addr, kPage).same(h)) return false;
         const auto off = full.u64(24), n = full.u64(32);
@@ -142,6 +145,22 @@ bool Cache::load(int dir)
     }
     step = "dynamic region";
     if (cursor != dynamic || (error = memory.map(dynamic, kPage, 1)) != 0) return false;
-    return index(h);
+    // DynamicRegion v3, following iDroid kernel/loader.cpp. Keep the same
+    // private file identity in this page and in the initial dyld_file tuple.
+    const char volume[] = "/System/Cryptexes/OS";
+    const auto& path = guestPath;
+    auto region = reinterpret_cast<uint8_t*>(dynamic);
+    if (mprotect(region, kPage, PROT_READ | PROT_WRITE) != 0) return false;
+    const uint32_t offsets[] = {80, 256};
+    memcpy(region, "dyld_data    v3", 16);
+    memcpy(region + 16, &device, sizeof device);
+    memcpy(region + 24, &inode, sizeof inode);
+    memcpy(region + 32, offsets, sizeof offsets);
+    memcpy(region + offsets[0], volume, sizeof volume);
+    memcpy(region + offsets[1], path, sizeof path);
+    if (mprotect(region, kPage, PROT_READ) != 0) return false;
+    auto check = memory.view(dynamic, kPage);
+    return check.u32(16) == device && check.u64(24) == inode &&
+        check.string(check.u32(32)) == volume && check.string(check.u32(36)) == path && index(h);
 }
 }

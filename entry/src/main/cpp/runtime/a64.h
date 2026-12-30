@@ -17,6 +17,7 @@ struct Bus {
 };
 
 unsigned compareNative();
+unsigned checkMemoryOps();
 bool rejectsUnsupported();
 
 struct Cpu {
@@ -26,9 +27,10 @@ struct Cpu {
     std::array<std::array<uint8_t, 16>, 32> v{};
     uint32_t flags = 0;
     unsigned steps = 0, calls = 0, returns = 0, services = 0;
-    uint64_t stopped = 0;
+    uint64_t stopped = 0, exclusiveAddress = 0;
+    unsigned exclusiveBytes = 0;
     const char* reason = "unsupported";
-    bool run(unsigned limit);
+    bool run(unsigned limit, uint64_t until = 0);
 private:
     bool step(uint32_t op);
     bool transfer(uint32_t op);

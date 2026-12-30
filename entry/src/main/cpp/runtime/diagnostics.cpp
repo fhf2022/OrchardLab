@@ -39,7 +39,7 @@ std::vector<std::string> inspect()
     check("cacheguard", collision.map(cache.dyld & ~(kPage - 1), kPage, 0) == EEXIST &&
         !cache.memory.view(kSharedRegionBase - 1, 1) && !cache.memory.view(cache.dynamic - 1, 2) &&
         !cache.memory.view(kSharedRegionBase + cache.size, 1) && !cache.memory.view(UINT64_MAX, 8) &&
-        cache.memory.view(cache.dynamic, kPage).u64(0) == 0, "EEXIST · 4 bounds");
+        cache.memory.view(cache.dynamic, kPage).string(0, 16) == "dyld_data    v3", "EEXIST · 4 bounds");
     Boot boot;
     if (auto problem = boot.prepare(directory.fd, cache)) {
         check("dyld", false, problem);
@@ -92,8 +92,10 @@ std::vector<std::string> inspect()
         auto verified = a64::compareNative();
         check("bootcpu", verified == 256, to_string(verified) + " / 256");
         check("bootguard", a64::rejectsUnsupported(), "5 / 5");
+        Relocations placed, pages;
+        const bool fixed = scanned && hardware && slides.materialize(pages);
         Startup startup;
-        if (hardware && scanned) startup.run(boot, loader);
+        if (fixed) startup.run(boot, loader, cache);
         check("bootstart", startup.task && startup.calls && startup.stores,
             startup.task ? to_string(startup.firstSteps) + " A64 · task_self_trap" : startup.stop);
         check("bootipc", startup.dispatched && startup.reply && startup.detached,
@@ -101,9 +103,15 @@ std::vector<std::string> inspect()
         check("bootservices", startup.protectedPages && startup.entropyCalls,
             to_string(startup.protectedPages) + " pages · " + to_string(startup.entropyCalls) + " getentropy");
         check("bootrequest", startup.cacheQueries != 0, "shared_region_check_np");
-        if (!startup.cacheQueries) report.push_back("info|boottail|" + startup.stop);
-        Relocations placed, pages;
-        const bool fixed = scanned && hardware && slides.materialize(pages);
+        const auto tests = a64::checkMemoryOps();
+        check("boottest", tests == 7, to_string(tests) + " / 7");
+        check("bootcache", startup.fileID && startup.cacheReads && startup.imageInfo,
+            "DynamicRegion v3 · dyld_all_image_infos");
+        check("bootentry", startup.cacheEntry && startup.cacheSteps && startup.reply >= 2,
+            to_string(startup.restartSteps) + " A64 · KernelArgs + dyld + cache");
+        check("bootheap", startup.allocated && startup.allocated == startup.released,
+            to_string(startup.released) + " / " + to_string(startup.allocated) + " released");
+        check("bootunload", startup.unload, startup.stop);
         Selectors selectors;
         const bool chosen = fixed && selectors.run(cache, resolver, result);
         check("linkselect", chosen && selectors.finished == 2 && selectors.reads == 2,

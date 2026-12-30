@@ -33,6 +33,8 @@ struct Image {
 
 struct DiskImage {
     std::vector<uint8_t> data;
+    uint64_t inode = 0;
+    uint32_t device = 0;
     Image image;
     bool read(int directory, const char* name, unsigned type);
 };

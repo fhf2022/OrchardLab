@@ -12,7 +12,11 @@ struct SlideTable {
 };
 
 struct Cache {
+    static constexpr char guestPath[] =
+        "/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e";
     Space memory;
+    uint64_t inode = 0;
+    uint32_t device = 0;
     std::unordered_map<std::string_view, uint64_t> images;
     std::vector<SlideTable> slides;
     uint64_t size = 0, dynamic = 0, bytes = 0, dyld = 0, entry = 0;

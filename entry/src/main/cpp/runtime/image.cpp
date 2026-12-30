@@ -156,6 +156,8 @@ bool DiskImage::read(int dir, const char* name, unsigned type)
 {
     File f(dir, name);
     if (!f.length || f.length > 8 * 1024 * 1024) return false;
+    inode = f.inode;
+    device = f.device;
     data.resize(f.length);
     return f.read(data.data(), data.size()) && image.parse({data.data(), data.size()}) &&
         image.type == type && image.subtype == 2 && image.uuid && image.fixups;
