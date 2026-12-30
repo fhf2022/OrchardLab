@@ -4,7 +4,7 @@
 
 [原生启动与补丁对照](docs/honguo.md) · [技术选择与参考项目](docs/port.md) · [手机验证记录](docs/phone.md)
 
-**当前主线**  在 PLR-AL30 的签名调试 HAP 中，通过鸿果的原生会话调用 iDroid 用户态内核。使用 iPhone14,7、iOS 27.2.1、24B156 的原始 dyld 和 arm64e 共享缓存。手机已在虚拟磁盘完成 newfs_apfs 和系统卷安装。PID 1 launchd 成功启动 fsck、mount、SpringBoard 和 backboardd，显示通道连通。首帧仍待验证。完整桌面、输入和应用启动必须分项验证。没有使用卓易通、Android 容器或 APK。
+**当前主线**  在 PLR-AL30 的签名调试 HAP 中，通过鸿果的原生会话调用 iDroid 用户态内核。使用 iPhone14,7、iOS 27.2.1、24B156 的原始 dyld 和 arm64e 共享缓存。手机已在虚拟磁盘完成 newfs_apfs 和系统卷安装。PID 1 launchd 成功启动 fsck、mount、SpringBoard 和 backboardd，显示通道已收到来自系统的白苹果首帧。桌面、触控和应用启动仍待实测。没有使用卓易通、Android 容器或 APK。
 
 ## 在手机上复现
 
@@ -20,7 +20,7 @@ Windows 主机使用 PowerShell 7、DevEco Studio 及其本地 SDK、Git、Pytho
 
 - `out/native-src` 为固定版本的鸿果和 iDroid 工作副本。Go 编译器、模块、编译缓存和中间产物不进入 Git。日常构建不需要在系统上安装专用 Go 或 WSL。
 - 手机上的 `orchard-runtime/24B156` 仅位于本应用的 files 目录。`firmware` 放输入，`.staging` 是安装器专用的未发布工作区，`system/root` 为已安装的系统目录。来宾磁盘是独立的稀疏文件，不映射宿主物理分区。
-- 旧版 `root` 是可选的精简环境。`scripts/sync-runtime.ps1` 用于从已有提取目录同步 84 个诊断输入，不是完整安装的必选步骤。原版固件与开发日志不随项目发布。
+- 诊断和按需绑定优先使用安装卷的 Cryptex，安装卷损坏时直接报错。旧版 `root` 是可选的精简环境。`scripts/sync-runtime.ps1` 用于从已有提取目录同步 84 个诊断输入，不是完整安装的必选步骤。原版固件与开发日志不随项目发布。
 - `-RequireRuntime` 检查诊断输入。`-RequireOriginal` 保留早期 AbilityKit 子进程及原始地址区间的严格对照，当前 PLR-AL30 在这两项不满足原始条件。原生 ARM64 样本单独校验退出码 42。调用原生系统入口时不运行解释器。
 - 采用独立私有仓库，使用固定版本、补丁与上游源代码链接追溯开发。项目源代码授权见仓库许可证。第三方源文件与构建产物保留原许可。
 
