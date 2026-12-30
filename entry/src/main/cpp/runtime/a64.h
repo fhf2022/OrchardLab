@@ -28,7 +28,7 @@ struct Cpu {
     uint32_t flags = 0;
     unsigned steps = 0, calls = 0, returns = 0, services = 0;
     uint64_t stopped = 0, exclusiveAddress = 0;
-    unsigned exclusiveBytes = 0;
+    unsigned exclusiveBytes = 0, branchType = 0;
     const char* reason = "unsupported";
     bool run(unsigned limit, uint64_t until = 0);
 private:

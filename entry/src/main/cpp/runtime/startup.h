@@ -8,6 +8,7 @@ struct Startup {
     unsigned steps = 0, calls = 0, returns = 0, services = 0, stores = 0;
     bool tookStack = false;
     std::string stop;
+    bool sealed = false, volumes = false, launchFile = false, fileGuard = false;
     unsigned retired = 0, retiredPages = 0;
     bool isolated = false, processInfo = false, config = false, firstFile = false;
     bool task = false, dispatched = false, detached = false;
@@ -17,7 +18,9 @@ struct Startup {
     unsigned cacheReads = 0;
     bool unload = false, cacheEntry = false, fileID = false, imageInfo = false;
     unsigned restartSteps = 0, cacheSteps = 0, allocated = 0, released = 0;
-    void run(const Boot& boot, const Chains& loader, const Cache& cache);
+    void run(const Boot& boot, const Chains& loader, const Cache& cache, const Chains& program);
+    unsigned bindSteps = 0;
+    std::vector<uint64_t> launchValues;
     size_t matches(const Space& space) const;
 };
 }

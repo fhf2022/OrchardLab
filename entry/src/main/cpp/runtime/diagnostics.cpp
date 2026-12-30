@@ -95,7 +95,7 @@ std::vector<std::string> inspect()
         Relocations placed, pages;
         const bool fixed = scanned && hardware && slides.materialize(pages);
         Startup startup;
-        if (fixed) startup.run(boot, loader, cache);
+        if (fixed) startup.run(boot, loader, cache, main);
         check("bootstart", startup.task && startup.calls && startup.stores,
             startup.task ? to_string(startup.firstSteps) + " A64 · task_self_trap" : startup.stop);
         check("bootipc", startup.dispatched && startup.reply && startup.detached,
@@ -116,7 +116,12 @@ std::vector<std::string> inspect()
         check("bootnoaccess", startup.isolated && startup.retiredPages == 89,
             to_string(startup.retiredPages) + " × 16 KiB · guard");
         check("bootconfig", startup.config && startup.processInfo, "sysctl · sandbox · restricted");
-        check("bootpost", startup.firstFile, to_string(startup.steps) + " A64 · open");
+        check("bootpost", startup.firstFile, "stdin · stdout · stderr");
+        check("bootvolumes", startup.volumes, "System + Cryptex");
+        check("bootfile", startup.launchFile, "stat64 · mmap · F_GETPATH · munmap");
+        check("bootpathguard", startup.fileGuard, "3 negative");
+        check("bootsealed", startup.sealed, to_string(startup.bindSteps) + " A64 · 32 KiB R");
+        const Resolution exported = result;
         Selectors selectors;
         const bool chosen = fixed && selectors.run(cache, resolver, result);
         check("linkselect", chosen && selectors.finished == 2 && selectors.reads == 2,
@@ -126,6 +131,29 @@ std::vector<std::string> inspect()
             placed.apply(cache, boot.memory, boot.loader.image, boot.pc - boot.loader.image.entry, loader, {}) &&
             placed.apply(cache, boot.memory, exe, 0, main, result);
         const auto identical = startup.matches(boot.memory);
+        unsigned rebased = 0, bound = 0, authentic = 0, stubs = 0;
+        if (staged && main.sites.size() == startup.launchValues.size()) {
+            for (size_t i = 0; i < main.sites.size(); ++i) {
+                const auto& site = main.sites[i];
+                const auto value = startup.launchValues[i];
+                auto view = boot.memory.view(site.location, 8);
+                if (!view) continue;
+                if (site.bind && exported.symbols[site.target].resolver) {
+                    // dyld binds STUB_AND_RESOLVER to the stub. Independently
+                    // validate that before comparing the selector's final target.
+                    if (view.u64(0) == value ||
+                        !Relocations::matchesStub(site, exported.symbols[site.target], value)) continue;
+                    ++stubs;
+                } else if (view.u64(0) != value) continue;
+                if (site.bind) ++bound; else ++rebased;
+                if (site.authenticated) ++authentic;
+            }
+        }
+        check("bootrebase", rebased == 1442, to_string(rebased) + " / 1442");
+        check("bootbind", bound == 1025 && stubs == 2, to_string(bound) + " / 1025 · " +
+            to_string(stubs) + " stubs");
+        check("bootappauth", authentic == main.authenticated && authentic > 0,
+            to_string(authentic) + " / " + to_string(main.authenticated));
         check("bootcompare", staged && identical == loader.sites.size(),
             to_string(identical) + " / " + to_string(loader.sites.size()));
         check("fiximage", staged && placed.updated == 4304 && placed.authenticated == 1956 &&

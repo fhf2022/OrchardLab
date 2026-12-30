@@ -9,6 +9,7 @@ struct Relocations {
     bool signedCode = false, signedData = false;
     bool apply(const Cache& cache, const Space& staged, const Image& image, uint64_t slide,
                const Chains& chains, const Resolution& bindings);
+    static bool matchesStub(const Site& site, const Symbol& symbol, uint64_t actual);
     bool cachePage(const Cache& cache, uint64_t page, uint16_t start);
 };
 }

@@ -109,6 +109,17 @@ bool Relocations::apply(const Cache& cache, const Space& staged, const Image& im
     return previous && page.publish();
 }
 
+bool Relocations::matchesStub(const Site& site, const Symbol& symbol, uint64_t actual)
+{
+    if (!site.bind || !symbol.resolver || !symbol.address || site.addend) return false;
+    uint64_t wanted = symbol.address;
+    Relocations check;
+    const auto raw = site.raw;
+    if (site.authenticated && !protect(site.location, wanted, (raw >> 49) & 3, (raw >> 48) & 1,
+        (raw >> 32) & 0xffff, wanted, check)) return false;
+    return actual == wanted;
+}
+
 bool Relocations::cachePage(const Cache& cache, uint64_t address, uint16_t start)
 {
     Page page;

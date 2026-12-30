@@ -120,13 +120,29 @@ bool StartupBus::service(uint64_t* x, uint32_t& flags)
     if (number == -int(idroid::gen::M__kernelrpc_mach_vm_map_trap)) return allocate(x, true);
     if (number == -int(idroid::gen::M__kernelrpc_mach_vm_allocate_trap)) return allocate(x, false);
     if (number == -int(idroid::gen::M__kernelrpc_mach_vm_deallocate_trap)) return release(x);
-    auto bsd = [&](uint64_t result, bool error = false) {
-        x[0] = result;
-        if (error) flags |= 1u << 29;
-        else flags &= ~(1u << 29);
-        return true;
-    };
-    if (number == idroid::gen::B_munmap) return retire(x[0], x[1]) && bsd(0);
+    const BsdReply bsd{x, flags};
+    if (number == idroid::gen::B_mprotect) {
+        if (!sealing && boot.program.image.contains(x[0], 3)) return false;
+        uint64_t args[]{idroid::ipc::kTaskName, x[0], x[1], 0, x[2]};
+        return protect(args) && bsd(0);
+    }
+    if (number == idroid::gen::B_sigprocmask) {
+        uint32_t set = 0;
+        if (x[1] && !read(x[1], &set, sizeof set)) return bsd(idroid::darwin::EFAULT_, true);
+        if (x[1] && (x[0] < 1 || x[0] > 3)) return bsd(idroid::darwin::EINVAL_, true);
+        if (x[2]) write(x[2], &signalMask, sizeof signalMask);
+        if (x[1]) {
+            // Single virtual thread. Darwin SIGKILL and SIGSTOP remain unmaskable.
+            set &= ~((1u << 8) | (1u << 16));
+            signalMask = x[0] == 1 ? signalMask | set : x[0] == 2 ? signalMask & ~set : set;
+        }
+        return bsd(0);
+    }
+    if (number == idroid::gen::B_csops && x[1] == 0) {
+        // Guest CS_OPS_STATUS query. A signed HAP provides no Apple code
+        // signing authority. Do not assert platform or entitlement flags.
+        return bsd(idroid::darwin::ENOTSUP_, true);
+    }
     if (number == idroid::gen::B_sysctl) {
         auto error = sysctl(x);
         return bsd(error, error != 0);
@@ -161,20 +177,6 @@ bool StartupBus::service(uint64_t* x, uint32_t& flags)
             !idroid::proc::dyld_info_of_pid(pid, &address, &size) || address != x[4] || size != x[5]) return false;
         imageInfo = true;
         return bsd(0);
-    }
-    if (number == idroid::gen::B_fsgetpath || number == idroid::gen::B_fsgetpath_ext) {
-        uint32_t volume[2]{};
-        if (!read(x[2], volume, sizeof volume)) return bsd(idroid::darwin::EFAULT_, true);
-        const char* path = nullptr;
-        if (volume[0] == boot.program.device && x[3] == boot.program.inode) path = "/sbin/launchd";
-        if (volume[0] == boot.loader.device && x[3] == boot.loader.inode) path = "/usr/lib/dyld";
-        if (volume[0] == cache.device && x[3] == cache.inode) path = Cache::guestPath;
-        if (!path) return bsd(idroid::darwin::ENOENT_, true);
-        const size_t length = strlen(path) + 1;
-        if (length > x[1]) return bsd(idroid::darwin::ENOSPC_, true);
-        if (!write(x[0], path, length)) return bsd(idroid::darwin::EFAULT_, true);
-        fileID = true;
-        return bsd(length);
     }
     if (number == idroid::gen::B_shared_region_check_np) {
         if (x[0] == UINT64_MAX) return bsd(0);
@@ -263,6 +265,6 @@ bool StartupBus::service(uint64_t* x, uint32_t& flags)
         flags = static_cast<uint32_t>(regs.pstate);
         return true;
     }
-    return false;
+    return fileCall(x, flags);
 }
 }

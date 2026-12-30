@@ -13,6 +13,7 @@ struct StartupBus final : a64::Bus {
     const Boot& boot;
     const Cache& cache;
     const uint64_t loader;
+    Bytes diskText{}, cacheText{}, programLinkedit{};
     std::unordered_map<uint64_t, Page> data;
     std::unordered_map<uint64_t, unsigned> permissions;
     std::unordered_set<uint64_t> removed;
@@ -36,7 +37,19 @@ struct StartupBus final : a64::Bus {
 
     bool retiring = false;
     unsigned retired = 0;
-    bool guarded = false;
+    bool guarded = false, sealing = false;
+    enum class Node { Empty, Stdio, Null, Program, Loader, Shared, Root, OS };
+    std::array<Node, 32> files{Node::Stdio, Node::Stdio, Node::Stdio};
+    unsigned nullOpens = 0, nullCloses = 0, redirected = 0;
+    bool readString(uint64_t address, std::string& dst);
+    static const char* pathOf(Node node);
+    unsigned programPaths = 0;
+    Node lookup(std::string_view path) const;
+    struct View { uint64_t base, end; Bytes bytes; };
+    std::vector<View> views;
+    unsigned programStats = 0, programViews = 0, fileReads = 0, fileReleases = 0;
+    unsigned rootQueries = 0, mountQueries = 0, rootOpens = 0;
+    uint32_t signalMask = 0;
     Space staging;
     std::vector<std::vector<int32_t>> permitted;
     unsigned queriesByName = 0, queriesById = 0, missingNames = 0;
@@ -56,6 +69,17 @@ struct StartupBus final : a64::Bus {
     bool confirmRetired();
     bool reserveLoader(uint64_t* x);
     int sysctl(const uint64_t* x);
+    struct BsdReply {
+        uint64_t* x;
+        uint32_t& flags;
+        bool operator()(uint64_t result, bool error = false) const {
+            x[0] = result;
+            if (error) flags |= 1u << 29;
+            else flags &= ~(1u << 29);
+            return true;
+        }
+    };
+    bool fileCall(uint64_t* x, uint32_t& flags);
     bool service(uint64_t* x, uint32_t& flags) override;
 };
 }

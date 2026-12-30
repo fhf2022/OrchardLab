@@ -46,7 +46,8 @@ bool Cache::loadFile(int dir, const std::string& name, Bytes record)
             h.u64(begin) != kSharedRegionBase + record.u64(16)) return false;
     } else {
         inode = f.inode;
-        device = f.device;
+        fileSize = f.length;
+        device = 0x1000004; // iDroid APFS Cryptex volume.
         size = h.u64(232);
         if (h.u64(begin) != kSharedRegionBase || !size || size > kAllocHint - kSharedRegionBase ||
             h.u64(504) != kPage || h.u64(496) != size - kPage) return false;

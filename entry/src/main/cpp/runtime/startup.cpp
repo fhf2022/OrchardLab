@@ -18,7 +18,7 @@ size_t Startup::matches(const Space& space) const
     return result;
 }
 
-void Startup::run(const Boot& boot, const Chains& loader, const Cache& cache)
+void Startup::run(const Boot& boot, const Chains& loader, const Cache& cache, const Chains& program)
 {
     StartupBus memory(boot, cache);
     a64::Cpu cpu{memory, boot.pc, boot.sp};
@@ -58,7 +58,23 @@ void Startup::run(const Boot& boot, const Chains& loader, const Cache& cache)
         memory.retiring = true;
         if (memory.service(cpu.x, cpu.flags)) {
             cpu.reason = "unsupported";
-            cpu.run(5000000);
+            cpu.run(60000000);
+        }
+    }
+    if (!strcmp(cpu.reason, "service") && int32_t(cpu.x[16]) == idroid::gen::B_mprotect && cpu.x[2] == 1 &&
+        memory.restarted && boot.program.image.contains(cpu.x[0], 3)) {
+        for (const auto& site : program.sites) {
+            uint64_t value = 0;
+            if (!memory.read(site.location, &value, sizeof value)) break;
+            launchValues.push_back(value);
+        }
+        bindSteps = cpu.steps;
+        memory.sealing = true;
+        const auto start = cpu.x[0], length = cpu.x[1];
+        if (memory.service(cpu.x, cpu.flags) && !cpu.x[0] && length == 2 * kPage) {
+            uint8_t byte = 0;
+            sealed = memory.read(start, &byte, 1) && !memory.write(start, &byte, 1) &&
+                memory.read(start + length - 1, &byte, 1) && !memory.write(start + length - 1, &byte, 1);
         }
     }
     cacheQueries = memory.queries;
@@ -86,8 +102,13 @@ void Startup::run(const Boot& boot, const Chains& loader, const Cache& cache)
     isolated = memory.confirmRetired();
     processInfo = memory.created && memory.sandboxChecks && memory.policyQueries;
     config = memory.queriesByName && memory.queriesById && memory.staging.clear();
-    char name[10]{};
-    firstFile = !strcmp(cpu.reason, "service") && cpu.x[16] == idroid::gen::B_open &&
-        memory.read(cpu.x[0], name, sizeof name) && !memcmp(name, "/dev/null", sizeof name);
+    firstFile = memory.nullOpens == 3 && memory.nullCloses >= 3 && memory.redirected == 7;
+    volumes = memory.rootQueries && memory.rootOpens && memory.mountQueries &&
+        boot.program.device != cache.device;
+    launchFile = memory.programViews && memory.fileReads && memory.fileReleases &&
+        memory.programPaths && memory.programStats && memory.views.empty();
+    using Node = StartupBus::Node;
+    fileGuard = memory.lookup("/dev/null") == Node::Null && memory.lookup("/../sbin/launchd") == Node::Empty &&
+        memory.lookup("/data/storage/el2") == Node::Empty && memory.lookup("/missing") == Node::Empty;
 }
 }

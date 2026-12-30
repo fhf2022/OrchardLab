@@ -356,6 +356,8 @@ bool Cpu::auth(uint32_t op)
         if (op & 0x400) asm volatile("autib %0, %1" : "+r"(target) : "r"(modifier));
         else asm volatile("autia %0, %1" : "+r"(target) : "r"(modifier));
         if (!bus.fetch(target)) return fail("indirect");
+        const auto rn = (op >> 5) & 31;
+        branchType = (op & 0x200000) ? 1 : (rn == 16 || rn == 17) ? 3 : 2;
         if (op & 0x200000) { x[30] = pc; ++calls; }
         pc = target;
         return true;
@@ -381,6 +383,12 @@ bool Cpu::auth(uint32_t op)
 bool Cpu::step(uint32_t op)
 {
     const unsigned d = op & 31, n = (op >> 5) & 31;
+    const auto incoming = branchType;
+    branchType = 0;
+    if ((op & 0xffffff3f) == 0xd503241f) { // BTI c / j / jc
+        const unsigned accepts = (op >> 6) & 3;
+        return !incoming || (accepts & incoming) || fail("branch-target");
+    }
     auto branch19 = [&]() { pc = stopped + (extend(op >> 5, 19) << 2); };
     if ((op & 0x7c000000) == 0x14000000) { // B, BL
         if (op >> 31) { x[30] = pc; ++calls; }
@@ -397,7 +405,8 @@ bool Cpu::step(uint32_t op)
     } else if ((op & 0xfffffc1f) == 0xd61f0000 || (op & 0xfffffc1f) == 0xd63f0000 ||
                (op & 0xfffffc1f) == 0xd65f0000) {
         auto addr = get(n);
-        if ((op & 0xfffffc1f) == 0xd63f0000) { x[30] = pc; ++calls; }
+        if ((op & 0xfffffc1f) == 0xd61f0000) branchType = n == 16 || n == 17 ? 3 : 2;
+        if ((op & 0xfffffc1f) == 0xd63f0000) { x[30] = pc; ++calls; branchType = 1; }
         if ((op & 0xfffffc1f) == 0xd65f0000) ++returns;
         pc = addr;
     } else if (op == 0xd4001001) {
@@ -444,11 +453,40 @@ bool Cpu::step(uint32_t op)
                 case 0x4e209800: v[d][i] = !a ? 255 : 0; break;
             }
         }
-    } else if ((op & 0xfffefc00) == 0x6e30a800) { // UMINV / UMAXV
-        uint8_t value = v[n][0];
-        for (auto b : v[n]) value = (op & 65536) ? std::min(value, b) : std::max(value, b);
+    } else if ((op & 0xbf80fc00) == 0x2f00a400) { // USHLL, USHLL2
+        const auto immediate = (op >> 16) & 127;
+        if (immediate < 8 || immediate >= 64) return false;
+        const unsigned bits = std::bit_floor(immediate), width = bits / 8;
+        auto input = v[n];
+        const size_t offset = op & (1u << 30) ? 8 : 0;
+        for (unsigned i = 0; i < 8; i += width) {
+            uint64_t a = 0;
+            memcpy(&a, input.data() + offset + i, width);
+            a <<= (immediate - bits);
+            memcpy(v[d].data() + 2 * i, &a, width * 2);
+        }
+    } else if ((op & 0xbffffc00) == 0x0ea09800 || (op & 0xbfe0fc00) == 0x2ea08c00) { // CMEQ .s
+        const auto m = (op >> 16) & 31, bytes = (op >> 30) & 1 ? 16u : 8u;
+        for (unsigned i = 0; i < bytes; i += 4) {
+            uint32_t a = 0, b = 0;
+            memcpy(&a, v[n].data() + i, 4);
+            if (op & (1u << 29)) memcpy(&b, v[m].data() + i, 4);
+            memset(v[d].data() + i, a == b ? 255 : 0, 4);
+        }
+        if (bytes == 8) std::fill(v[d].begin() + 8, v[d].end(), 0);
+    } else if ((op & 0x9f3efc00) == 0x0e30a800) { // SMINV / SMAXV / UMINV / UMAXV
+        const unsigned width = 1u << ((op >> 22) & 3), bytes = (op >> 30) & 1 ? 16 : 8;
+        if (width * 4 > bytes) return false;
+        uint64_t best = 0;
+        const uint64_t signBit = (op & (1u << 29)) ? 0 : (1ull << (width * 8 - 1));
+        for (unsigned i = 0; i < bytes; i += width) {
+            uint64_t value = 0;
+            memcpy(&value, v[n].data() + i, width);
+            const auto a = value ^ signBit, b = best ^ signBit;
+            if (!i || ((op & (1u << 16)) ? a < b : a > b)) best = value;
+        }
         v[d].fill(0);
-        v[d][0] = value;
+        memcpy(v[d].data(), &best, width);
     } else if ((op & 0xffe08400) == 0x6e000400) { // INS (element)
         const unsigned lane = (op >> 16) & 31, source = (op >> 11) & 15;
         if (!(lane & 15)) return false;
@@ -489,6 +527,14 @@ bool Cpu::step(uint32_t op)
         if (!(op & 0x800)) memcpy(&value, v[n].data() + (lane - width) / 2, width);
         v[d].fill(0);
         for (unsigned i = 0; i < bytes; i += width) memcpy(v[d].data() + i, &value, width);
+    } else if ((op & 0x9f3ffc00) == 0x0e200800 || (op & 0xbf3ffc00) == 0x0e201800) { // REV
+        const unsigned group = op & 0x1000 ? 2 : op & 0x20000000 ? 4 : 8;
+        const unsigned width = 1u << ((op >> 22) & 3), bytes = (op >> 30) & 1 ? 16 : 8;
+        if (width >= group) return false;
+        auto input = v[n];
+        v[d].fill(0);
+        for (unsigned i = 0; i < bytes; ++i)
+            v[d][i] = input[i ^ (group - width)];
     } else if ((op & 0xbf20fc00) == 0x2e204400) { // USHL
         const unsigned width = 1u << ((op >> 22) & 3), bytes = (op >> 30) & 1 ? 16 : 8;
         if (width >= bytes) return false;

@@ -12,7 +12,6 @@ inline constexpr char runtimeDir[] = "/data/storage/el2/base/haps/entry/files/or
 struct File {
     int fd;
     uint64_t length = 0, inode = 0;
-    uint32_t device = 0;
     explicit File(int parent, const char* name, bool directory = false);
     File(const File&) = delete;
     File& operator=(const File&) = delete;

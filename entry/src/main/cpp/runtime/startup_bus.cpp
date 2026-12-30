@@ -11,14 +11,23 @@ StartupBus::StartupBus(const Boot& boot, const Cache& cache) : boot(boot), cache
     // already has the 24 MHz guest frequency and needs no offset.
     comm[0x25] = 14;
     comm[0x90] = 1;
+    // All three spans are immutable throughout this interpreter session.
+    // Resolve them once, retaining the checked Mach-O segment limits.
+    for (const auto& s : boot.loader.image.segments)
+        if (s.prot == 5 && !s.address) diskText = boot.memory.view(loader, s.size, 5);
+    for (const auto& s : boot.inCache.segments)
+        if (s.prot == 5 && s.address == cache.dyld) cacheText = cache.memory.view(cache.dyld, s.size, 5);
+    for (const auto& s : boot.program.image.segments)
+        if (s.prot == 1 && boot.program.image.fixups &&
+            s.contains(boot.program.image.base + (boot.program.image.fixups.data - boot.program.data.data()), 1))
+            programLinkedit = boot.memory.view(s.address, s.size, 1);
 }
 
 Bytes StartupBus::fetch(uint64_t address) const
 {
-    if (imageInfo && boot.inCache.contains(address, 5))
-        return cache.memory.view(address, 4, 5);
-    if (restarted || address < loader || !boot.loader.image.contains(address - loader, 5)) return {};
-    return boot.memory.view(address, 4, 5);
+    if (imageInfo && address >= cache.dyld) return cacheText.slice(address - cache.dyld, 4);
+    if (restarted || address < loader) return {};
+    return diskText.slice(address - loader, 4);
 }
 
 bool StartupBus::allowed(uint64_t page, unsigned bit) const
@@ -94,8 +103,16 @@ bool StartupBus::cacheData(uint64_t page) const
 // The interpreter changes only the protection map of private guest data.
 bool StartupBus::protect(uint64_t* x)
 {
-    if (x[0] != idroid::ipc::kTaskName || !x[2] || x[2] > 16 * 1024 * 1024 ||
-        x[1] >= heapLimit || (x[4] & ~0x13ull) || x[3] != 0) return false;
+    if (x[0] != idroid::ipc::kTaskName || !x[2] || x[1] >= heapLimit ||
+        x[2] > heapLimit - x[1] || (x[4] & ~0x13ull) || x[3] != 0) return false;
+    // A full cache data mapping may exceed the private heap budget.
+    // Permission metadata alone never allocates any pages of its content.
+    if (x[2] > heapLimit - kAllocHint) {
+        const auto& ranges = cache.memory.regions();
+        if (!queries || std::none_of(ranges.begin(), ranges.end(), [&](const Region& region) {
+            return region.start == x[1] && region.end - region.start == x[2] && region.maximum == 3;
+        })) return false;
+    }
     const auto begin = x[1] & ~(kPage - 1);
     const auto end = (x[1] + x[2] + kPage - 1) & ~(kPage - 1);
     for (auto page = begin; page < end; page += kPage)
@@ -110,6 +127,11 @@ bool StartupBus::protect(uint64_t* x)
 
 bool StartupBus::read(uint64_t addr, void* out, size_t length)
 {
+    if (auto source = programLinkedit.slice(addr - uintptr_t(programLinkedit.data), length)) {
+        last = addr;
+        memcpy(out, source.data, length);
+        return true;
+    }
     auto dst = static_cast<uint8_t*>(out);
     while (length) {
         last = addr;
@@ -131,8 +153,19 @@ bool StartupBus::read(uint64_t addr, void* out, size_t length)
                     loaderRead |= addr >= cache.dyld && addr < cache.dyld + kPage;
                 }
             }
-            if (!bytes) return false;
-            memcpy(dst, bytes.data, n);
+            if (!bytes && addr >= kAllocHint) {
+                const auto it = std::find_if(views.begin(), views.end(),
+                    [&](const View& f) { return addr >= f.base && addr < f.end; });
+                if (it == views.end()) return false;
+                const auto offset = addr - it->base;
+                const auto used = offset >= it->bytes.size ? 0 : std::min(n, it->bytes.size - offset);
+                if (used) memcpy(dst, it->bytes.data + offset, used);
+                if (used < n) memset(dst + used, 0, n - used);
+                ++fileReads;
+            } else {
+                if (!bytes) return false;
+                memcpy(dst, bytes.data, n);
+            }
         }
         if (addr >= boot.sp && addr < boot.sp + 72) stackRead = true;
         length -= n;
@@ -175,6 +208,8 @@ bool StartupBus::write(uint64_t addr, const void* input, size_t length)
 bool StartupBus::pointer(uint64_t address) const
 {
     if (removed.contains(address & ~(kPage - 1))) return false;
+    if (address >= kAllocHint)
+        for (const auto& f : views) if (address >= f.base && address < f.end) return true;
     return address == 0 || boot.memory.view(address, 1) || (queries && cache.memory.view(address, 1)) ||
         (address >= kAllocHint && data.contains(address & ~(kPage - 1)));
 }

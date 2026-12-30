@@ -16,7 +16,6 @@ File::File(int parent, const char* name, bool directory)
     if (!fstat(fd, &s) && S_ISREG(s.st_mode) && s.st_size > 0) {
         length = static_cast<uint64_t>(s.st_size);
         inode = s.st_ino;
-        device = static_cast<uint32_t>(s.st_dev);
         return;
     }
     close(fd);
