@@ -13,7 +13,8 @@
 #include <memory>
 #include <string>
 
-namespace orchard { std::string nativeTrial(int); std::string nativeLayout(); }
+#include "native_session.h"
+#include "macos/panel.h"
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -23,7 +24,8 @@ std::unique_ptr<GuestFrame> latest;
 struct Job {
     napi_async_work work{};
     napi_deferred deferred{};
-    enum class Kind { Check, Sum, Hello } kind = Kind::Check;
+    enum class Kind { Check, Sum, Hello, Session } kind = Kind::Check;
+    int action = 0;
     char guestName[17]{};
     std::unique_ptr<GuestFrame> frame;
     char operands[2][5]{};
@@ -56,6 +58,11 @@ void inspectLocal(Job& job)
 void execute(napi_env, void* opaque)
 {
     auto& job = *static_cast<Job*>(opaque);
+    if (job.kind == Job::Kind::Session) {
+        job.output = orchard::runPhone(job.action);
+        OH_LOG_Print(LOG_APP, LOG_INFO, 0x3100, "OrchardLab", "session|%{public}d|%{public}s", job.action, job.output.c_str());
+        return;
+    }
     if (job.kind == Job::Kind::Hello) {
         using Hello = bool (*)(const char*, char*, size_t);
         auto* library = core();
@@ -74,12 +81,12 @@ void execute(napi_env, void* opaque)
         }
         return;
     }
-    job.add("info|start|P27-" + std::to_string(Clock::now().time_since_epoch().count()));
+    job.add("info|start|P28-" + std::to_string(Clock::now().time_since_epoch().count()));
     job.add("info|nativemap|" + orchard::nativeLayout());
     job.add("info|honguo|" + orchard::nativeTrial(false));
-    job.add("info|nativeios|" + orchard::nativeTrial(1));
-    if (!access("/data/storage/el2/base/haps/entry/files/orchard-runtime/24B156", R_OK))
-        job.add("info|nativelaunch|" + orchard::nativeTrial(2));
+    const auto fixture = orchard::nativeTrial(1);
+    const auto good = fixture.find("Honguo ikernel exit=42") != std::string::npos;
+    job.add(std::string(good ? "ok" : "fail") + "|nativeios|" + fixture);
     using CheckSupport = bool (*)();
     auto supported = reinterpret_cast<CheckSupport>(dlsym(RTLD_DEFAULT, "OH_Ability_IsNativeChildProcessSupported"));
     if (supported) job.add(supported() ? "info|support|true" : "info|support|false");
@@ -133,7 +140,7 @@ void finish(napi_env env, napi_status status, void* opaque)
 {
     std::unique_ptr<Job> job(static_cast<Job*>(opaque));
     napi_value result{};
-    if (job->kind == Job::Kind::Hello) {
+    if (job->kind == Job::Kind::Hello || job->kind == Job::Kind::Session) {
         if (status != napi_ok) job->output.clear();
         napi_create_string_utf8(env, job->output.c_str(), job->output.size(), &result);
     } else if (job->kind == Job::Kind::Sum) {
@@ -142,7 +149,7 @@ void finish(napi_env env, napi_status status, void* opaque)
         napi_create_int32(env, status == napi_ok ? job->result : -2, &result);
     } else {
         if (status != napi_ok) job->add("fail|worker|cancelled");
-        job->add("info|end|P27");
+        job->add("info|end|P28");
         napi_create_string_utf8(env, job->output.c_str(), job->output.size(), &result);
     }
     napi_resolve_deferred(env, job->deferred, result);
@@ -167,6 +174,44 @@ napi_value queueJob(napi_env env, std::unique_ptr<Job> job)
 napi_value run(napi_env env, napi_callback_info)
 {
     return queueJob(env, std::make_unique<Job>());
+}
+
+napi_value session(napi_env env, napi_callback_info info)
+{
+    auto job = std::make_unique<Job>();
+    napi_value value{};
+    size_t argc = 1;
+    if (napi_get_cb_info(env, info, &argc, &value, nullptr, nullptr) != napi_ok || argc != 1 ||
+        napi_get_value_int32(env, value, &job->action) != napi_ok || job->action < 1 || job->action > 3) {
+        napi_throw_type_error(env, nullptr, "Unknown phone action");
+        return nullptr;
+    }
+    job->kind = Job::Kind::Session;
+    return queueJob(env, std::move(job));
+}
+
+napi_value panelState(napi_env env, napi_callback_info)
+{
+    napi_value obj{};
+    napi_create_object(env, &obj);
+    honguo::panel::status(env, obj);
+    return obj;
+}
+
+napi_value sessionStatus(napi_env env, napi_callback_info)
+{
+    napi_value value{};
+    const auto text = orchard::sessionStatus();
+    napi_create_string_utf8(env, text.data(), text.size(), &value);
+    return value;
+}
+
+napi_value stop(napi_env env, napi_callback_info)
+{
+    orchard::requestStop();
+    napi_value result{};
+    napi_get_undefined(env, &result);
+    return result;
 }
 
 napi_value sum(napi_env env, napi_callback_info info)
@@ -240,6 +285,13 @@ napi_value release(napi_env env, napi_callback_info info)
 napi_value init(napi_env env, napi_value exports)
 {
     napi_property_descriptor methods[] = {
+        {"panelState", nullptr, panelState, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"panelSurface", nullptr, honguo::panel::surface, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"panelEvent", nullptr, honguo::panel::event, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"panelForeground", nullptr, honguo::panel::foreground, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"session", nullptr, session, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"sessionStatus", nullptr, sessionStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"stop", nullptr, stop, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"run", nullptr, run, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"hello", nullptr, hello, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"sum", nullptr, sum, nullptr, nullptr, nullptr, napi_default, nullptr},

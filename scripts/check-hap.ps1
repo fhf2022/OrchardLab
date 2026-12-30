@@ -9,12 +9,14 @@ try {
         ($manifest.module.deviceTypes -join ',') -cne 'phone' -or $manifest.module.mainElement -cne 'EntryAbility') {
         throw 'Unexpected phone package metadata'
     }
-    if ($manifest.module.requestPermissions) { throw 'The diagnostic HAP must not request any permissions' }
+    if (($manifest.module.requestPermissions.name -join ',') -cne 'ohos.permission.INTERNET') {
+        throw 'Only the normal networking permission is expected.'
+    }
     foreach ($required in @('ets/modules.abc','libs/arm64-v8a/libc++_shared.so')) {
         if (!$zip.GetEntry($required).Length) { throw "Missing $required" }
     }
     if ($zip.Entries.FullName -match '(\.(apk|dex|ipa|ipsw|dmg|aea|p12|p7b)$)|(^|/)(rootfs/|dyld_shared_cache_[^/]*$|dyld$|launchd$)') { throw 'Unexpected payload' }
-    foreach ($name in @('liborchard.so','libikernel.so','libhonguo_ikernel.so')) {
+    foreach ($name in @('liborchard.so','libikernel.so','libhonguo_ikernel.so','liborchard_prepare.so')) {
         $item = $zip.GetEntry("libs/arm64-v8a/$name")
         if (!$item.Length) { throw "Missing $name" }
         $proc = [Diagnostics.Process]::new()
@@ -52,6 +54,9 @@ try {
                 foreach ($symbol in @('OrchardProbe','OrchardHostCheck','OrchardSum','OrchardHello')) {
                     if ($elf -notmatch "GLOBAL\s+DEFAULT\s+\d+\s+$symbol\b") { throw "Missing export: $symbol" }
                 }
+            }
+            if ($name -eq 'liborchard_prepare.so' -and $elf -notmatch 'GLOBAL\s+DEFAULT\s+\d+\s+RunOrchardPrepare\b') {
+                throw 'Missing installer entry'
             }
             if ($name -eq 'libhonguo_ikernel.so') {
                 foreach ($symbol in @('RunHonguoSession','RunOrchardPhone')) {

@@ -5,10 +5,13 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 get_filename_component(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
 add_compile_options("-ffile-prefix-map=${ROOT}=.")
-add_library(orchard SHARED host.cpp display.cpp native_session.cpp)
-target_include_directories(orchard PRIVATE "${ROOT}/out/native-src/honguo/app/entry/src/main/cpp")
+set(PANEL "${ROOT}/out/native-src/honguo/app/entry/src/main/cpp/macos")
+add_library(orchard SHARED host.cpp display.cpp native_session.cpp "${PANEL}/panel.cpp" "${PANEL}/audio_link.cpp")
+target_compile_definitions(orchard PRIVATE ORCHARD_PHONE HONGUO_TEST_ROOT)
+target_include_directories(orchard PRIVATE "${ROOT}/out/native-src/honguo/app/entry/src/main/cpp"
+    "${ROOT}/out/native-src/honguo/app/ports/idroid")
 target_include_directories(orchard PRIVATE "${ROOT}/tests")
-target_link_libraries(orchard PRIVATE libace_napi.z.so child_process hilog_ndk.z native_buffer native_window)
+target_link_libraries(orchard PRIVATE libace_napi.z.so child_process hilog_ndk.z native_buffer native_window ohaudio)
 add_subdirectory("${ROOT}/vendor/idroid" kernel)
 target_sources(ikernel PRIVATE probe.cpp runtime/mapping.cpp runtime/cache.cpp runtime/image.cpp runtime/boot.cpp
     runtime/trie.cpp runtime/chains.cpp runtime/resolver.cpp

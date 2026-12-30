@@ -82,15 +82,26 @@ bool bootFiles(const std::string& root)
 int phoneEntry(int argc, char** argv)
 {
     if (argc < 5 || strcmp(argv[1], "--root")) return 123;
-    if (!strcmp(argv[argc - 1], "/sbin/launchd")) {
-        std::string root = std::string(images) + "/root";
+    const bool format = argc >= 12 && !strcmp(argv[argc - 5], "/sbin/newfs_apfs");
+    if (format || !strcmp(argv[argc - 1], "/sbin/launchd")) {
+        const std::string installed = std::string(images) + "/system";
+        const bool full = format || !access(installed.c_str(), F_OK);
+        const std::string home = format ? std::string(images) + "/.staging" : full ? installed : images;
+        std::string root = home + "/root";
         argv[2] = root.data();
-        if (!bootFiles(root)) {
+        if (full) {
+            struct stat st{};
+            if (lstat(root.c_str(), &st) || !S_ISDIR(st.st_mode) ||
+                access((root + (format ? "/sbin/newfs_apfs" : "/.system-volume")).c_str(), R_OK)) return 124;
+            if (format && (lstat((home + "/disks/disk0s1").c_str(), &st) ||
+                !S_ISREG(st.st_mode) || st.st_size != (128LL << 30) || st.st_blocks != 0)) return 124;
+        } else if (!bootFiles(root)) {
             dprintf(2, "orchard-root errno=%d\n", errno);
             return 124;
         }
+        if (chdir(home.c_str())) return 124;
         idroid::vm::g_guest_hi = phoneTop;
-        dprintf(2, "orchard-root top=72\n");
+        dprintf(2, "orchard-root type=%s top=72\n", format ? "staging" : full ? "system" : "diagnostic");
         return honguo_ikernel_main(argc, argv);
     }
     if (strcmp(argv[argc - 2], HONGUO_GUEST_PROGRAM)) return 123;

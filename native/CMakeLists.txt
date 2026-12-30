@@ -25,3 +25,10 @@ target_include_directories(honguo_ikernel PRIVATE "${app}" "${port}" "${sources}
 set(exports "${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
 target_link_options(honguo_ikernel PRIVATE "-Wl,--version-script=${exports}" "-Wl,-z,defs")
 set_property(TARGET honguo_ikernel APPEND PROPERTY LINK_DEPENDS "${exports}")
+
+# Like Honguo's installer this module owns the Go scheduler until its
+# dedicated, disposable installer process exits.
+add_library(orchard_prepare SHARED installer/entry.cpp "${port}/ohos/installer/tls_slot.S")
+target_compile_options(orchard_prepare PRIVATE -fvisibility=hidden -Wall -Wextra)
+target_link_options(orchard_prepare PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,-z,nodelete" "-Wl,-z,defs")
+target_link_libraries(orchard_prepare PRIVATE "${root}/out/go/build/fwprep.a" libz.so)

@@ -1,0 +1,101 @@
+--- a/install.go
++++ b/install.go
+@@ -204,6 +204,7 @@
+ 	socket := fl.String("local-ipsw-socket", "", "private Unix socket for IPSW descriptor")
+ 	keep := fl.Bool("keep", false, "keep the images afterwards")
+ 	nativeMac := fl.Bool("native-mac-cache", false, "keep the original macOS dyld cache for a native arm64e loader")
++	nativeIOS := fl.Bool("native-ios-cache", false, "index the original iPhone cache and stage its data volume")
+ 	device := fl.String("device", phoneDevice, "the device the firmware is for")
+ 	fl.Parse(args)
+ 	if *firmware == "" || *root == "" || *ikernel == "" || fl.NArg() != 0 {
+@@ -215,6 +216,9 @@
+ 	}
+ 	if *nativeMac && *device != macDevice {
+ 		return fmt.Errorf("-native-mac-cache requires %s", macDevice)
++	}
++	if *nativeIOS && (*device != phoneDevice || !*keep || *ikernel != orchardKernel) {
++		return fmt.Errorf("native iPhone staging requires the pinned phone and -keep")
+ 	}
+ 	img := func(name string) string { return filepath.Join(*firmware, name) }
+ 	open := func(name string) (*image, error) { return openImage(img(name)) }
+@@ -307,7 +311,7 @@
+ 		}
+ 		if err = mkdirInRoot(*root, cryptexRoot); err == nil {
+ 			options := installOptions(cryptexRoot, false, cryptexCache)
+-			if *nativeMac {
++			if *nativeMac || *nativeIOS {
+ 				prefix := filepath.Join(cryptexRoot, cryptexCache) + "/"
+ 				options.afterWrite = func(path string) error {
+ 					if name, ok := strings.CutPrefix(path, prefix); ok && cacheFileName.MatchString(name) {
+@@ -378,7 +382,7 @@
+ 			return fmt.Errorf("visionOS: unexpected device tree model %q", cstr(m))
+ 		}
+ 	}
+-	if !*nativeMac {
++	if !*nativeMac && !*nativeIOS {
+ 		if err := patchCache(cacheDir); err != nil {
+ 			return fmt.Errorf("shared cache: %w", err)
+ 		}
+@@ -393,6 +397,9 @@
+ 	}
+ 
+ 	step("data")
++	if *nativeIOS {
++		return orchardStage(*root)
++	}
+ 	if *device == macDevice {
+ 		if err := prepareMacOSData(*root); err != nil {
+ 			return fmt.Errorf("macOS data volume: %w", err)
+@@ -403,16 +410,7 @@
+ 		}
+ 	}
+ 
+-	// What scripts/demo.sh marks a root it installed with.
+-	for _, f := range []string{".system-volume", "private/var/.data-volume"} {
+-		if err := os.WriteFile(filepath.Join(*root, f), nil, 0o644); err != nil {
+-			return err
+-		}
+-	}
+-	// From here on the app takes the root as it is, and the images go, below or by the app: a
+-	// phone that restarts on its own soon after must not have a root of empty files and
+-	// nothing to make it from again.
+-	if err := syncRoot(*root); err != nil {
++	if err := markSystemAndData(*root); err != nil {
+ 		return err
+ 	}
+ 	if !*keep && !*local {
+@@ -428,6 +426,22 @@
+ 	return nil
+ }
+ 
++func markSystemAndData(root string) error {
++	// What scripts/demo.sh marks a root it installed with.
++	for _, f := range []string{".system-volume", "private/var/.data-volume"} {
++		if err := os.WriteFile(filepath.Join(root, f), nil, 0o644); err != nil {
++			return err
++		}
++	}
++	// From here on the app takes the root as it is, and the images go, below or by the app: a
++	// phone that restarts on its own soon after must not have a root of empty files and
++	// nothing to make it from again.
++	if err := syncRoot(root); err != nil {
++		return err
++	}
++	return nil
++}
++
+ func progressBytes(files, bytes int64) { fmt.Printf("progress %d %d\n", bytes, files) }
+ 
+ func writePlist(path string, v any) error {
+--- a/data.go
++++ b/data.go
+@@ -638,6 +638,9 @@
+ 		os.Remove(image)
+ 		return err
+ 	}
++	if ikernel == orchardKernel {
++		return errOrchardFormat
++	}
+ 	// A scratch directory of its own: a system booted on this root keeps its state in the
+ 	// root's directory, and this run must not touch it.
+ 	scratch := filepath.Join(filepath.Dir(root), "fwprep-scratch")

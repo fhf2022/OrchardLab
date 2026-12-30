@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The diagnostic interpreter's upstream.lock is intentionally independent.
 . "$PSScriptRoot\env.ps1"
-$honguo = 'c92ffed479efc94c64ab17f7a448a45051a4c773'
+$honguo = '998bb77fae1959bb96870bdf267e7063dd0788de'
 $kernel = 'a749a5a11c5b209576969e65f9df2eae7563145c'
-$tree = '3978faded2396a73f179c67cb9dda8f8d91e9856'
+$tree = '8bc8944f4f0111659f441564720927c972c8ff25'
 $src = "$ProjectRoot\out\native-src"
 function Get-NativeSource([string]$Name, [string]$Url, [string]$Rev) {
     $repo = "$src\$Name"
@@ -52,7 +52,7 @@ if ((Get-Content -LiteralPath "$port\upstream.lock" -Raw).Trim() -ne $kernel) { 
 Invoke-Checked git @('-C',"$src\honguo",'diff','--cached','--quiet')
 Set-PhonePatch 'honguo' 'native-session.patch'
 $series = @(Get-Content -LiteralPath "$port\patches\series")
-if ($series.Count -ne 61 -or ($series -cnotmatch '^[a-z0-9-]+\.patch$')) { throw 'Unexpected Honguo series' }
+if ($series.Count -ne 64 -or ($series -cnotmatch '^[a-z0-9-]+\.patch$')) { throw 'Unexpected Honguo series' }
 $base = "$src\idroid"
 if ((git -C $base write-tree) -eq (git -C $base rev-parse 'HEAD^{tree}')) {
     Invoke-Checked git @('-C',$base,'diff','--quiet')

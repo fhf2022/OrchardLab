@@ -38,7 +38,17 @@ function Get-OrchardWindow {
   $orchard=($window | Select-String '^\s*orchardlab\d*\s+\d+\s+(\d+)\s+(\d+)\s+'| Select-Object -First 1)
   if(!$orchard){throw 'App window absent'}
   $wid=$orchard.Matches[0].Groups[2].Value
-  if(!($window -match "^Focus window:\s+$wid\s*$")){throw 'Phone in use'}
+  if (!($window -match "^Focus window:\s+$wid\s*$")) {
+    # IME transitions can transiently remove focus. Do not click until
+    # the exact same app window has regained focus.
+    $until = [datetime]::UtcNow.AddSeconds(3)
+    do {
+      Start-Sleep -Milliseconds 220
+      $window=Invoke-Phone @('shell',"hidumper -s WindowManagerService -a '-a'")
+      if ($window -match "^Focus window:\s+$wid\s*$") { break }
+    } while ([datetime]::UtcNow -lt $until)
+    if (!($window -match "^Focus window:\s+$wid\s*$")) {throw 'Phone in use'}
+  }
   return @{Win=$wid;Process=$orchard.Matches[0].Groups[1].Value}
 }
 function Get-OrchardPoint($wid, [string]$Id = '') {
@@ -100,9 +110,9 @@ function Invoke-OrchardCheck($WarmWindow) {
         for ($i = 0; $i -lt $lines.Count; ++$i) {
             if ($lines[$i] -match '^info\|start\|') {
                 $first = -1
-                if ($lines[$i] -match '^info\|start\|P27-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
+                if ($lines[$i] -match '^info\|start\|P28-\d+$' -and $lines[$i] -notin $previous) { $first = $i }
             }
-            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P27') {
+            if ($first -ge 0 -and $lines[$i] -eq 'info|end|P28') {
                 $report = $lines[$first..$i]
                 if (!($report -match '^fail\|' | Where-Object { $_ -notin $controls })) {
                     Assert-NewFrame $previousFrame $WarmWindow
@@ -114,7 +124,7 @@ function Invoke-OrchardCheck($WarmWindow) {
     throw 'No complete report for this launch. Check the foreground display and OrchardLab tag.'
 }
 
-$checks = @('page','abi','atomics','self','macho','invalid','mapped','overlap',
+$checks = @('nativeios','page','abi','atomics','self','macho','invalid','mapped','overlap',
     'image','stack','cache','comm','heap','bsd','mach','bounds','direct','indirect','machframe','errorframe',
     'exclude','allocate','release','compact','replay','large','reclaim','samecode','native',
     'kernelargs','stacklimits','client','gateway','reply','guard','fork','workers','ipc','private','reaped',
@@ -129,6 +139,9 @@ if ($RequireOriginal) {
 function Assert-OrchardReport([string[]]$Report) {
     foreach ($failure in ($Report -match '^fail\|')) {
         if ($failure -notin $controls) { throw "Probe failed: $failure" }
+    }
+    if (@($Report -match '^ok\|nativeios\|NCP=(16010004 fork|0) Honguo ikernel exit=42$').Count -ne 1) {
+        throw 'No verified native iPhone fixture result.'
     }
     $mandatory = $checks
     if ($RequireRuntime -or $Report -notcontains 'info|runtime|absent') { $mandatory += $runtimeChecks }
@@ -192,6 +205,13 @@ if ($ExerciseUI) {
         $line = ($view | Select-String "^\s*compid: $Id\s*$" | Select-Object -First 1).LineNumber
         if (!$line -or !($view[($line-3)..($line+12)] -match "^\s*text: $Digits\s*$")) {
             throw "Digit entry failed: $Id"
+        }
+        # Close the input method only while it is actually in the visible
+        # window stack. The keyboard can otherwise cover the run button.
+        $stack = Invoke-Phone @('shell',"hidumper -s WindowManagerService -a '-a'")
+        if ($stack -match '^softKeyboard\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+[1-9]\d*\s') {
+            Invoke-AppInput 'keyEvent Back'
+            Start-Sleep -Milliseconds 400
         }
     }
     function Assert-HelloLines([string]$Name) {

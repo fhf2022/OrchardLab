@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import orchard from 'liborchard.so';
-import { deviceInfo } from '@kit.BasicServicesKit';
+import { deviceInfo, systemDateTime } from '@kit.BasicServicesKit';
 
 const runtimeKeys: string[] = ['runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree', 'dyld', 'launchd', 'linkdeps', 'chained', 'fixups', 'linkgraph', 'resolve', 'linkexports', 'linkscope', 'slidepages', 'slidechains', 'slideguard', 'slidelaunch', 'fiximage', 'fixcache', 'fixauth', 'dynamicguest', 'dynamiclibs', 'dynamicguard', 'dynamicbind', 'linkselect', 'dynamickernel', 'dynamicpid', 'bootstart', 'bootcompare', 'bootcpu', 'bootguard', 'bootipc', 'bootservices', 'bootrequest', 'boottest', 'bootcache', 'bootentry', 'bootheap', 'bootunload', 'bootretire', 'bootnoaccess', 'bootconfig', 'bootpost', 'bootvolumes', 'bootfile', 'bootpathguard', 'bootrebase', 'bootbind', 'bootappauth', 'bootsealed', 'bootpager', 'bootapis', 'bootsystem', 'bootstubs', 'bootkernel'];
 const labels: Map<string, string> = new Map<string, string>([
+  ['nativeios', '原生 ARM64 样本运行'], ['honguo', '鸿果原始地址范围对照'], ['nativemap', '宿主地址映射'],
   ['support', 'AbilityKit 子进程能力查询'], ['library', '当前进程加载核心库'],
   ['image', '主程序地址预留'], ['stack', '主线程栈地址预留'], ['cache', '共享缓存区抽样'],
   ['comm', '系统共享页地址预留'], ['heap', '堆地址预留'],
@@ -131,6 +132,12 @@ class Result {
   }
 }
 
+class PhoneSurface extends XComponentController {
+  onSurfaceCreated(id: string): void { orchard.panelSurface(id, true); }
+  onSurfaceChanged(id: string, _rect: SurfaceRect): void { orchard.panelSurface(id, true); }
+  onSurfaceDestroyed(id: string): void { orchard.panelSurface(id, false); }
+}
+
 class DisplayController extends XComponentController {
   surface: string = '';
   refresh: () => void = () => {};
@@ -167,7 +174,180 @@ struct Index {
   @State transcript: string = '';
   private display: DisplayController = new DisplayController();
 
+  @State phoneAction: number = 0;
+  @State volume: string = 'empty';
+  @State sessionNote: string = '';
+  @State seconds: number = 0;
+
+  private phoneScreen: PhoneSurface = new PhoneSurface();
+  private contacts: Map<number, number> = new Map<number, number>();
+  private channel: number = 0;
+  @State panelSize: number = 1170 / 2532;
+  @State panelW: number = 0;
+  @State panelH: number = 0;
+  @State displayNote: string = '等待显示服务';
+  @State havePicture: boolean = false;
+
+  private clearTouches(): void {
+    if (this.channel) orchard.panelEvent(8, 0, 0, 0, 0, 0, this.channel);
+    this.contacts.clear();
+  }
+
+  onPageHide(): void {
+    this.clearTouches();
+    orchard.panelForeground(false);
+  }
+
+  onPageShow(): void {
+    orchard.panelForeground(true);
+  }
+
+  private updatePanel(): void {
+    const panel = orchard.panelState();
+    if (this.channel !== panel.panelConnection) {
+      this.contacts.clear();
+      this.channel = panel.panelConnection;
+    }
+    if (panel.panelWidth > 0 && panel.panelHeight > 0) this.panelSize = panel.panelWidth / panel.panelHeight;
+    this.havePicture = panel.connected && panel.frames > 0;
+    this.displayNote = panel.displayError ? '显示错误 ' + panel.displayError :
+      this.havePicture ? `${panel.panelWidth} × ${panel.panelHeight}  ·  ${panel.frames} 帧` :
+        panel.connected ? '显示通道已连接，等待首帧' : '等待显示服务';
+  }
+
+  private sendTouch(event: TouchEvent): void {
+    if (!this.havePicture || !this.channel || !this.panelW || !this.panelH) return;
+    if (event.type === TouchType.Cancel) {
+      this.clearTouches();
+      return;
+    }
+    const phase = event.type === TouchType.Down ? 0 : event.type === TouchType.Move ? 1 : 2;
+    const stamp = systemDateTime.getUptime(systemDateTime.TimeType.ACTIVE, true);
+    for (const point of event.changedTouches) {
+      let slot = this.contacts.get(point.id);
+      if (phase === 0 && slot === undefined) {
+        const occupied = Array.from(this.contacts.values());
+        slot = 0;
+        while (slot < 10 && occupied.includes(slot)) slot++;
+        if (slot >= 10) continue;
+        this.contacts.set(point.id, slot);
+      }
+      if (slot === undefined) continue;
+      const x = Math.max(0, Math.min(1, point.x / this.panelW));
+      const y = Math.max(0, Math.min(1, point.y / this.panelH));
+      const rc = orchard.panelEvent(1, slot, phase, x, y, stamp, this.channel);
+      if (phase === 2 || rc !== 0) this.contacts.delete(point.id);
+    }
+  }
+
+  @Builder
+  liveScreen() {
+    Column({ space: 10 }) {
+      Row() {
+        Text('iOS 27.2.1').fontSize(18).fontWeight(FontWeight.Bold).fontColor('#133D33')
+        Blank()
+        Text(`${this.seconds} 秒`).fontSize(14).fontColor('#38604F')
+        Button('停止').id('stop-session').height(36).margin({ left: 12 })
+          .backgroundColor('#953C2C').onClick(() => { this.clearTouches(); orchard.stop(); })
+      }.width('100%')
+      Stack() {
+        Stack() {
+          XComponent({ id: 'ios-display', type: XComponentType.SURFACE, controller: this.phoneScreen })
+            .width('100%').height('100%').hitTestBehavior(HitTestMode.None)
+          Text('').width('100%').height('100%').id('ios-touch')
+            .onTouch((ev: TouchEvent) => { this.sendTouch(ev); })
+        }.width(this.panelW).height(this.panelH).backgroundColor(Color.Black)
+        if (!this.havePicture) {
+          Column({ space: 16 }) {
+            LoadingProgress().width(36).height(36).color('#AAECC9')
+            Text(this.displayNote).fontSize(14).fontColor('#F3FFFA')
+          }.hitTestBehavior(HitTestMode.None)
+        }
+      }.width('100%').layoutWeight(1).backgroundColor('#0D1915').borderRadius(16).clip(true)
+        .onAreaChange((before: Area, area: Area) => {
+          const w = Number(area.width);
+          const h = Number(area.height);
+          if (w > 0 && h > 0) {
+            this.panelW = Math.min(w, h * this.panelSize);
+            this.panelH = this.panelW / this.panelSize;
+          }
+        })
+      Text(this.displayNote + '  ·  ' + this.sessionNote).id('panel-state')
+        .fontSize(13).fontColor('#37584B').maxLines(2)
+    }.width('100%').height('100%').padding({ top: 12, bottom: 12 })
+  }
+
+  private volumeLabel(): string {
+    if (this.volume === 'installed') return '系统卷已安装';
+    if (this.volume === 'diagnostic') return '当前为精简启动环境';
+    return '等待导入镜像';
+  }
+
+  private async startSession(action: number): Promise<void> {
+    if (this.busy || this.computing || this.phoneAction) return;
+    this.channel = 0;
+    this.contacts.clear();
+    this.havePicture = false;
+    this.displayNote = '等待显示服务';
+    this.phoneAction = action;
+    this.seconds = 0;
+    this.sessionNote = action === 1 ? '正在加载内核' : '正在读取固件';
+    const timer = setInterval(() => {
+      this.seconds++;
+      if (action === 1) this.updatePanel();
+      this.sessionNote = orchard.sessionStatus();
+    }, 1000);
+    try {
+      const result: string = await orchard.session(action);
+      this.sessionNote = result === 'installed' ? '安装完成，可以启动系统' :
+        result === 'verified' ? '设备树和系统扩展卷可读' :
+        result === 'stopped' ? '已停止' :
+        result.startsWith('boot ') ? '来宾已退出 · ' + result.slice(5) : result;
+    } catch {
+      this.sessionNote = '无法启动原生会话';
+    } finally {
+      clearInterval(timer);
+      if (action === 1) this.clearTouches();
+      this.phoneAction = 0;
+      this.volume = orchard.sessionStatus();
+    }
+  }
+
+  @Builder
+  phonePanel() {
+    Column({ space: 10 }) {
+      Row() {
+        Text('iPhone 14  ·  iOS 27.2.1').fontSize(17).fontWeight(FontWeight.Bold).fontColor('#123D34')
+        Blank()
+        Text('ARM64').fontSize(12).fontColor('#38604F')
+      }.width('100%')
+      Text(this.volumeLabel() + (this.phoneAction ? '  ·  ' + this.seconds + ' 秒' : ''))
+        .fontSize(14).fontColor('#486256')
+      if (this.sessionNote.length) {
+        Text(this.sessionNote).fontSize(13).lineHeight(19).fontColor('#294E41').id('session-note')
+      }
+      if (this.phoneAction) {
+        Button('停止').id('stop-session').height(40).width('100%')
+          .backgroundColor('#953C2C').onClick(() => { orchard.stop(); })
+      } else {
+        Row({ space: 8 }) {
+          Button('启动系统').id('run-system').height(40).layoutWeight(1)
+            .enabled(!this.busy && !this.computing && this.volume !== 'empty')
+            .backgroundColor('#145641').onClick(() => { this.startSession(1); })
+          Button('安装系统').id('install-system').height(40).layoutWeight(1)
+            .enabled(!this.busy && !this.computing && this.volume !== 'installed')
+            .backgroundColor('#DBECE1').fontColor('#123D34').onClick(() => { this.startSession(2); })
+          Button('检查卷').id('probe-volume').height(40).layoutWeight(1)
+            .enabled(!this.busy && !this.computing)
+            .backgroundColor('#DBECE1').fontColor('#123D34').onClick(() => { this.startSession(3); })
+        }.width('100%')
+      }
+    }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
+      .backgroundColor(Color.White).borderRadius(20)
+  }
+
   aboutToAppear(): void {
+    this.volume = orchard.sessionStatus();
     this.display.refresh = () => { this.presentFrame(); };
     this.check();
   }
@@ -225,7 +405,7 @@ struct Index {
   }
 
   async check(): Promise<void> {
-    if (this.busy || this.computing) return;
+    if (this.busy || this.computing || this.phoneAction) return;
     this.busy = true;
     this.showingHello = false;
     this.transcript = '';
@@ -246,7 +426,7 @@ struct Index {
           (r.key === 'address' && r.detail === 'errno=17'));
       const passed = (key: string): boolean =>
         items.filter((r: Result) => r.key === key && r.state === 'ok').length === 1;
-      const optional: string[] = ['support', 'library', 'socket', 'child', 'address', 'transport',
+      const optional: string[] = ['nativemap', 'honguo', 'support', 'library', 'socket', 'child', 'address', 'transport',
         'worker', 'capacity', 'pac', 'seccomp'];
       const noImage = items.some((r: Result) => r.key === 'runtime' && r.state === 'info' && r.detail === 'absent');
       if (noImage) optional.push(...runtimeKeys);
@@ -264,7 +444,7 @@ struct Index {
       this.note = (host ? 'AbilityKit 子进程不可用。' : '') +
         (conflict ? '原定 92 GiB 地址区间有冲突。' : '') +
         (this.ready ? (noImage ? '已验证 POSIX 进程复制和 68 GiB 连续虚拟地址预留。' :
-          '已完成共享缓存映射和 launchd 导入解析。') : '');
+          'ARM64 样本返回 42。系统启动进度请看上方会话。') : '');
       controls.forEach((r: Result) => { r.state = 'control'; });
       const passedRows = items.filter((r: Result) => r.state === 'ok' || r.state === 'info');
       this.rows = issues.concat(passedRows.filter((r: Result) => runtimeKeys.includes(r.key)),
@@ -432,16 +612,22 @@ struct Index {
 
   build() {
     Column() {
+      if (this.phoneAction === 1) {
+        this.liveScreen()
+      } else {
       Scroll() {
         Column({ space: 18 }) {
           Row() {
             Text('果园实验室').fontColor('#133D33').fontSize(26).fontWeight(FontWeight.Bold)
             Blank()
-            Text('P27').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+            Text('P28').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
           }.width('100%')
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}  ·  原生 HAP`)
             .fontSize(14).fontColor('#536963')
-          this.sample()
+          this.phonePanel()
+          if (this.phoneAction === 0) {
+            this.sample()
+          }
           if (this.hasRuntime) {
             this.runtimeSummary()
           }
@@ -472,13 +658,14 @@ struct Index {
             }
           }.width('100%').alignItems(HorizontalAlign.Start).backgroundColor(Color.White)
             .borderRadius(20).padding({ left: 18, right: 18, top: 18, bottom: 10 })
-          Text('自编程序随 HAP 签名。固件中的部分指令由解释器读取。尚未启动 iOS 或运行第三方 IPA。')
+          Text('系统由原生 ARM64 内核启动。诊断包含解释器测试，检测结果只代表对应功能。')
             .fontSize(13).lineHeight(21).fontColor('#536963')
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 22, bottom: 16 })
       }.layoutWeight(1).scrollBar(BarState.Off)
       Button(this.busy ? '检测中…' : '重新检测')
-        .onClick(() => { this.check(); }).enabled(!this.busy && !this.computing)
+        .onClick(() => { this.check(); }).enabled(!this.busy && !this.computing && this.phoneAction === 0)
         .backgroundColor('#DBECE1').fontColor('#123D34').height(48).width('100%').margin({ top: 8, bottom: 16 })
+      }
     }.padding({ left: 20, right: 20 }).width('100%').height('100%').backgroundColor('#F4F7F3')
   }
 }

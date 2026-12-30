@@ -5,6 +5,7 @@
     "mainElement": "EntryAbility",
     "deviceTypes": ["phone"],
     "deliveryWithInstall": true,
+    "requestPermissions": [{ "name": "ohos.permission.INTERNET" }],
     "installationFree": false,
     "pages": "$profile:main_pages",
     "abilities": [{

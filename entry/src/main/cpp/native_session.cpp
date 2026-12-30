@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "native_session.h"
 #include "macos/session.h"
+#include "macos/panel.h"
+#include <atomic>
+#include <fcntl.h>
 #include "fixtures/ikernel_root.h"
 #include <AbilityKit/native_child_process.h>
 #include <chrono>
@@ -51,9 +55,122 @@ std::string nativeLayout()
     return result;
 }
 
-std::string nativeTrial(int mode)
+
+// Only the asynchronous session owner in the host reads or reaps a child.
+// UI cancellation is a flag. It never signals a stale PID or a guest PID.
+static std::atomic<bool> stopped{false};
+static std::atomic<int> active{0};
+static constexpr char files[] = "/data/storage/el2/base/haps/entry/files";
+static constexpr char logPath[] = "/data/storage/el2/base/haps/entry/files/orchard-installer.log";
+
+void requestStop()
 {
-    const bool phone = mode != 0, boot = mode == 2;
+    if (active.load()) stopped.store(true);
+}
+
+static std::string tail(const char* path)
+{
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return {};
+    const auto size = lseek(fd, 0, SEEK_END);
+    char buf[4096];
+    auto n = size > 0 ? pread(fd, buf, sizeof buf, size > off_t(sizeof buf) ? size - sizeof buf : 0) : 0;
+    close(fd);
+    return n > 0 ? std::string(buf, n) : std::string{};
+}
+
+std::string sessionStatus()
+{
+    const int action = active.load();
+    if (!action) {
+        const auto dir = std::string(files) + "/orchard-runtime/24B156/";
+        if (!access((dir + "system/root/.system-volume").c_str(), R_OK)) return "installed";
+        if (!access((dir + "root/sbin/launchd").c_str(), R_OK)) return "diagnostic";
+        return "empty";
+    }
+    if (action == 4) return "newfs";
+    if (action == 1) {
+        auto text = tail((std::string(files) + "/orchard-boot.log").c_str());
+        if (text.find("SpringBoard") != std::string::npos) return "SpringBoard";
+        if (text.find("mount-phase-2") != std::string::npos) return "mount-phase-2";
+        if (text.find("Doing boot task") != std::string::npos) return "launchd";
+        return "booting";
+    }
+    auto text = tail(logPath);
+    auto pos = text.rfind("step ");
+    auto next = text.rfind("progress ");
+    std::string phase = pos == std::string::npos ? "preparing" :
+        text.substr(pos + 5, text.find('\n', pos) - pos - 5);
+    if (phase.size() > 48 || phase.find_first_not_of("abcdefghijklmnopqrstuvwxyz-") != std::string::npos)
+        phase = "preparing";
+    unsigned long long bytes = 0, count = 0;
+    if (next != std::string::npos && (pos == std::string::npos || next > pos) &&
+        sscanf(text.c_str() + next, "progress %llu %llu", &bytes, &count) == 2)
+        return phase + " " + std::to_string(bytes >> 20) + " MiB · " + std::to_string(count);
+    return phase;
+}
+
+static int prepare(bool probe)
+{
+    const pid_t owner = getpid();
+    const int out = open(logPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (out < 0) return 120;
+    const auto child = fork();
+    if (child == 0) {
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != owner) _exit(121);
+        if (dup2(out, STDOUT_FILENO) < 0 || dup2(out, STDERR_FILENO) < 0) _exit(122);
+        close(out);
+        // Do not load the Go runtime in the multithreaded ArkTS process.
+        auto so = dlopen("liborchard_prepare.so", RTLD_NOW | RTLD_LOCAL);
+        if (!so) _exit(123);
+        const auto entry = reinterpret_cast<int (*)(int)>(dlsym(so, "RunOrchardPrepare"));
+        if (!entry) _exit(124);
+        _exit(entry(probe ? 1 : 0));
+    }
+    close(out);
+    if (child < 0) return 125;
+    for (;;) {
+        int status = 0;
+        auto pid = waitpid(child, &status, WNOHANG);
+        if (pid == child) return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+        if (pid == -1 && errno != EINTR) return 126;
+        if (stopped.load()) {
+            kill(child, SIGKILL);
+            while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+            return 127;
+        }
+        usleep(200000);
+    }
+}
+
+std::string runPhone(int action)
+{
+    int expected = 0;
+    if (!active.compare_exchange_strong(expected, action)) return "busy";
+    stopped.store(false);
+    struct Reset { ~Reset() { active.store(0); } } reset;
+    if (action == 1) {
+        auto note = nativeTrial(2);
+        return stopped.load() ? "stopped" : "boot " + note;
+    }
+    int result = prepare(action == 3);
+    if (result == 42 && !stopped.load()) {
+        active.store(4);
+        bool ok = false;
+        auto note = nativeTrial(3, &ok);
+        if (stopped.load()) return "stopped";
+        if (!ok) return "format " + note;
+        active.store(2);
+        result = prepare(false);
+    }
+    if (stopped.load()) return "stopped";
+    if (!result) return action == 3 ? "verified" : "installed";
+    return "installer exit=" + std::to_string(result) + " " + sessionStatus();
+}
+
+std::string nativeTrial(int mode, bool* success)
+{
+    const bool phone = mode != 0, boot = mode >= 2;
     static auto handle = dlopen("libhonguo_ikernel.so", RTLD_NOW | RTLD_LOCAL);
     const auto entry = handle ? reinterpret_cast<EntryPoint>(dlsym(handle, phone ? "RunOrchardPhone" : "RunHonguoSession")) : nullptr;
     if (!entry) return "library";
@@ -84,13 +201,23 @@ std::string nativeTrial(int mode)
         close(sockets[0]);
         return prefix + "startup";
     }
-    Request request{boot ? Mode::IOS : Mode::Fixture, 0, 0};
+    // The panel and speaker own threads, so start them after the fork.
+    struct PanelGuard {
+        bool active;
+        ~PanelGuard() { if (active) honguo::panel::stop(); }
+    } panel{mode == 2};
+    if (panel.active) {
+        const auto dir = std::string(files) + "/orchard-runtime/24B156";
+        honguo::panel::start(!access((dir + "/system/root/.system-volume").c_str(), R_OK) ?
+            dir + "/system" : dir);
+    }
+    Request request{mode == 3 ? Mode::Format : boot ? Mode::IOS : Mode::Fixture, 0, 0};
     Report report{};
     bool done = false;
     using Clock = std::chrono::steady_clock;
-    const auto deadline = Clock::now() + std::chrono::seconds(boot ? 28 : 10);
+    const auto deadline = mode == 2 ? Clock::time_point::max() : Clock::now() + std::chrono::seconds(boot ? 120 : 10);
     if (send(sockets[0], &request, sizeof request, MSG_NOSIGNAL) == sizeof request) {
-        while (!done && Clock::now() < deadline) {
+        while (!done && !(boot && stopped.load()) && Clock::now() < deadline) {
             pollfd wait{sockets[0], POLLIN, 0};
             const auto ready = poll(&wait, 1, 200);
             if (ready < 0 && errno == EINTR) continue;
@@ -104,7 +231,7 @@ std::string nativeTrial(int mode)
     int status = 0;
     if (local) {
         pid_t reaped = -1;
-        for (int attempt = 0; attempt <= 100; ++attempt) {
+        for (int attempt = 0; attempt <= 300; ++attempt) {
             reaped = waitpid(pid, &status, WNOHANG);
             if (reaped == pid || (reaped < 0 && errno != EINTR)) break;
             usleep(10000);
@@ -119,6 +246,8 @@ std::string nativeTrial(int mode)
     if (!boot && done && report.stage == Stage::Exited && !report.error && !report.signal &&
         report.exitCode == HONGUO_GUEST_EXIT && !strcmp(report.output, HONGUO_GUEST_ARGUMENT))
         return prefix + "Honguo ikernel exit=42";
+    if (success) *success = done && report.stage == Stage::Exited && !report.error && !report.signal && !report.exitCode;
+    report.phase[sizeof report.phase - 1] = 0;
     report.diagnostic[sizeof report.diagnostic - 1] = 0;
     std::string note = "phase=" + std::string(report.phase) + " rssKiB=" + std::to_string(report.peakRssKiB);
     for (const auto* cause : {"cannot reserve the guest range", "Permission denied", "seccomp", "fileports",

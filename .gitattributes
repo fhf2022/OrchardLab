@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.patch text eol=lf whitespace=-blank-at-eol
+# Go unified-diff context uses the mandatory space marker followed by a tab.
+patches/fwprep-ios.patch whitespace=-blank-at-eol,-space-before-tab
 *.png binary
