@@ -2,7 +2,7 @@
 import orchard from 'liborchard.so';
 import { deviceInfo } from '@kit.BasicServicesKit';
 
-const runtimeKeys: string[] = ['runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree', 'dyld', 'launchd', 'linkdeps', 'chained', 'fixups', 'linkgraph', 'resolve', 'linkexports', 'linkscope', 'slidepages', 'slidechains', 'slideguard', 'slidelaunch', 'fiximage', 'fixcache', 'fixauth', 'dynamicguest', 'dynamiclibs', 'dynamicguard', 'dynamicbind', 'linkselect', 'dynamickernel', 'dynamicpid', 'bootstart', 'bootcompare', 'bootcpu', 'bootguard'];
+const runtimeKeys: string[] = ['runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree', 'dyld', 'launchd', 'linkdeps', 'chained', 'fixups', 'linkgraph', 'resolve', 'linkexports', 'linkscope', 'slidepages', 'slidechains', 'slideguard', 'slidelaunch', 'fiximage', 'fixcache', 'fixauth', 'dynamicguest', 'dynamiclibs', 'dynamicguard', 'dynamicbind', 'linkselect', 'dynamickernel', 'dynamicpid', 'bootstart', 'bootcompare', 'bootcpu', 'bootguard', 'bootipc', 'bootservices', 'bootrequest'];
 const labels: Map<string, string> = new Map<string, string>([
   ['support', 'AbilityKit 子进程能力查询'], ['library', '当前进程加载核心库'],
   ['image', '主程序地址预留'], ['stack', '主线程栈地址预留'], ['cache', '共享缓存区抽样'],
@@ -64,6 +64,9 @@ const labels: Map<string, string> = new Map<string, string>([
   ['bootcompare', '原版 dyld 自重定位与装载器比对'],
   ['bootcpu', '解释器与 CPU 整数运算对照'],
   ['bootguard', '拒绝未支持的操作和越界读写'],
+  ['bootipc', '动态链接器的 Mach 任务与回复端口'],
+  ['bootservices', '来宾数据页保护和系统随机数请求'],
+  ['bootrequest', '原版 dyld 查询共享区域'],
   ['gueststack', '来宾栈与宿主栈切换'],
   ['processes', '来宾进程号与父进程号'], ['unbound', '退出后清除进程映射'],
   ['ports', '独立任务与跨任务发送权'], ['messages', '同名端口隔离与完整接收'],
@@ -413,7 +416,7 @@ struct Index {
           Row() {
             Text('果园实验室').fontColor('#133D33').fontSize(26).fontWeight(FontWeight.Bold)
             Blank()
-            Text('P22').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
+            Text('P23').fontColor('#286954').fontSize(14).fontWeight(FontWeight.Medium)
           }.width('100%')
           Text(`${deviceInfo.productModel}  ·  HarmonyOS API ${deviceInfo.sdkApiVersion}  ·  原生 HAP`)
             .fontSize(14).fontColor('#536963')

@@ -95,7 +95,13 @@ std::vector<std::string> inspect()
         Startup startup;
         if (hardware && scanned) startup.run(boot, loader);
         check("bootstart", startup.task && startup.calls && startup.stores,
-            startup.task ? to_string(startup.steps) + " A64 · task_self_trap" : startup.stop);
+            startup.task ? to_string(startup.firstSteps) + " A64 · task_self_trap" : startup.stop);
+        check("bootipc", startup.dispatched && startup.reply && startup.detached,
+            "task_self · reply_port · detach");
+        check("bootservices", startup.protectedPages && startup.entropyCalls,
+            to_string(startup.protectedPages) + " pages · " + to_string(startup.entropyCalls) + " getentropy");
+        check("bootrequest", startup.cacheQueries != 0, "shared_region_check_np");
+        if (!startup.cacheQueries) report.push_back("info|boottail|" + startup.stop);
         Relocations placed, pages;
         const bool fixed = scanned && hardware && slides.materialize(pages);
         Selectors selectors;

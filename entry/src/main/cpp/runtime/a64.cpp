@@ -202,6 +202,33 @@ bool Cpu::transfer(uint32_t op)
     unsigned d = op & 31, n = (op >> 5) & 31, kind = op >> 30;
     bool vector = op & (1 << 26);
     uint64_t base = get(n, true);
+    // No other virtual thread can interleave a private memory operation.
+    if ((op & 0x3fa07c00) == 0x08a07c00) { // CAS, CASA, CASL, CASAL
+        const auto rs = (op >> 16) & 31, bytes = 1u << kind;
+        uint64_t observed = 0, desired = get(d);
+        if (base % bytes || !bus.read(base, &observed, bytes)) return fail("atomic-load");
+        if (observed == (get(rs) & mask(bytes * 8)) && !bus.write(base, &desired, bytes))
+            return fail("atomic-write");
+        put(rs, observed);
+        return true;
+    }
+    if ((op & 0x3f200c00) == 0x38200000) { // atomic read-modify-write
+        const auto src = get((op >> 16) & 31);
+        const auto bytes = 1u << kind;
+        uint64_t old = 0, value = 0;
+        if (base % bytes || !bus.read(base, &old, bytes)) return fail("atomic-load");
+        switch ((op >> 12) & 15) {
+            case 0: value = old + src; break;
+            case 1: value = old & ~src; break;
+            case 2: value = old ^ src; break;
+            case 3: value = old | src; break;
+            case 8: value = src; break;
+            default: return false;
+        }
+        if (!bus.write(base, &value, bytes)) return fail("atomic-write");
+        put(d, old);
+        return true;
+    }
     if ((op & 0x3fbffc00) == 0x089ffc00) { // LDAR / STLR, one virtual thread
         return regTransfer(d, base, 1u << kind, op & (1u << 22), false);
     }
@@ -346,7 +373,57 @@ bool Cpu::step(uint32_t op)
         // NOP / instruction and data barriers in this single-threaded model.
     } else if ((op & 0xffffc000) == 0xdac10000 || (op & 0xfedff800) == 0xd61f0800) {
         return auth(op);
-    } else if ((op & 0xffffffe0) == 0x6f00e400 || (op & 0xffffffe0) == 0x4f00e400) {
+    } else if ((op & 0xffe0fc00) == 0x4ea01c00 || (op & 0xffe0fc00) == 0x4e201c00 ||
+               (op & 0xffe0fc00) == 0x6e201c00 || (op & 0xffe0fc00) == 0x4e601c00 ||
+               (op & 0xffe0fc00) == 0x6e203400 || (op & 0xffe0fc00) == 0x6e203c00 ||
+               (op & 0xffe0fc00) == 0x6e208c00 || (op & 0xfffffc00) == 0x4e209800) {
+        const auto m = (op >> 16) & 31;
+        for (size_t i = 0; i < 16; ++i) {
+            uint8_t a = v[n][i], b = v[m][i];
+            switch (op & 0xffe0fc00) {
+                case 0x4ea01c00: v[d][i] = a | b; break;
+                case 0x4e201c00: v[d][i] = a & b; break;
+                case 0x6e201c00: v[d][i] = a ^ b; break;
+                case 0x4e601c00: v[d][i] = a & ~b; break;
+                case 0x6e203400: v[d][i] = a > b ? 255 : 0; break;
+                case 0x6e203c00: v[d][i] = a >= b ? 255 : 0; break;
+                case 0x6e208c00: v[d][i] = a == b ? 255 : 0; break;
+                case 0x4e209800: v[d][i] = !a ? 255 : 0; break;
+            }
+        }
+    } else if ((op & 0xfffefc00) == 0x6e30a800) { // UMINV / UMAXV
+        uint8_t value = v[n][0];
+        for (auto b : v[n]) value = (op & 65536) ? std::min(value, b) : std::max(value, b);
+        v[d].fill(0);
+        v[d][0] = value;
+    } else if ((op & 0xbfe0fc00) == 0x0e003c00) { // UMOV
+        auto lane = (op >> 16) & 31;
+        if (!(lane & 15)) return false;
+        unsigned count = 1u << std::countr_zero(lane);
+        uint64_t value = 0;
+        memcpy(&value, v[n].data() + (lane - count) / 2, count);
+        put(d, value);
+    } else if ((op & 0xfffffc00) == 0x1e260000) {
+        uint32_t value;
+        memcpy(&value, v[n].data(), 4);
+        put(d, value);
+    } else if ((op & 0xfffffc00) == 0x1e270000) {
+        uint32_t value = get(n);
+        v[d].fill(0);
+        memcpy(v[d].data(), &value, 4);
+    } else if ((op & 0x7ffffc00) == 0x5ac00000) {
+        put(d, op >> 31 ? __builtin_bitreverse64(get(n)) : __builtin_bitreverse32(uint32_t(get(n))));
+    } else if ((op & 0xfffffc00) == 0x9e660000) {
+        uint64_t value;
+        memcpy(&value, v[n].data(), 8);
+        put(d, value);
+    } else if ((op & 0xfffffc00) == 0x9e670000 || (op & 0xfffffc00) == 0x4e181c00) {
+        uint64_t value = get(n);
+        if (op >> 31) v[d].fill(0);
+        memcpy(v[d].data() + (op >> 31 ? 0 : 8), &value, 8);
+    } else if ((op & 0xfffffc00) == 0x4e010c00) {
+        v[d].fill(uint8_t(get(n)));
+    } else if ((op & 0xffffffe0) == 0x0f000400 || (op & 0xffffffe0) == 0x6f00e400 || (op & 0xffffffe0) == 0x4f00e400) {
         v[d].fill(0);
     } else if ((op & 0x0a000000) == 0x08000000) {
         return transfer(op);
