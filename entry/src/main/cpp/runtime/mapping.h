@@ -7,7 +7,7 @@
 #include <vector>
 
 namespace orchard::runtime {
-inline constexpr char runtimeDir[] = "/data/storage/el2/base/haps/entry/files/orchard-runtime/24B156/root";
+inline constexpr char runtimeDir[] = "/data/storage/el2/base/haps/entry/files/orchard-runtime/24B156";
 
 struct File {
     int fd;
@@ -17,6 +17,13 @@ struct File {
     File& operator=(const File&) = delete;
     ~File() { if (fd >= 0) close(fd); }
     bool read(void* buffer, size_t count, uint64_t offset = 0) const;
+};
+
+// Both the interpreter diagnostics and lazy binder must see one root.
+struct RuntimeRoot : File {
+    bool installed = false;
+    int error = 0;
+    RuntimeRoot();
 };
 
 struct Region {

@@ -134,9 +134,13 @@ bool Cache::index(Bytes h)
     return lookup("/usr/lib/dyld") == dyld && memory.view(entry, 4, 5);
 }
 
-bool Cache::load(int root)
+bool Cache::load(const RuntimeRoot& root)
 {
-    File folder(root, "System/Library/Caches/com.apple.dyld", true);
+    // The original firmware uses guest symlink metadata. Outside ikernel,
+    // read the same cache directly from its mounted Cryptex directory.
+    File folder(root.fd, root.installed ?
+        "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld" :
+        "System/Library/Caches/com.apple.dyld", true);
     const auto dir = folder.fd;
     if (dir < 0) { step = "cache folder"; return false; }
     cursor = kSharedRegionBase;

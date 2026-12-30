@@ -14,7 +14,7 @@ public:
     LazyGuest() = default;
     LazyGuest(const LazyGuest&) = delete;
     ~LazyGuest();
-    bool prepare(int directory, GuestLaunch& launch, LazyCheck& check);
+    bool prepare(const RuntimeRoot& directory, GuestLaunch& launch, LazyCheck& check);
     bool unchanged() const;
 };
 }

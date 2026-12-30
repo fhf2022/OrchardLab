@@ -431,10 +431,10 @@ static size_t runHello(const char* name, std::string* transcript, LazyCheck* che
     launch.hello = &session;
     runtime::LazyGuest linked;
     if (check) {
-        runtime::File directory(AT_FDCWD, runtime::runtimeDir, true);
-        if (directory.fd >= 0) {
-            if (!linked.prepare(directory.fd, launch, *check)) return 0;
-        } else if (errno != ENOENT) return 0;
+        runtime::RuntimeRoot directory;
+        if (!directory.error) {
+            if (!linked.prepare(directory, launch, *check)) return 0;
+        } else if (directory.error != ENOENT) return 0;
     }
     if (!launch.lazy) {
         bool zero = false;

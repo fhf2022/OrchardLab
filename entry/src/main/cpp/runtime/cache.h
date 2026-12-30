@@ -24,7 +24,7 @@ struct Cache {
     uint32_t parts = 0, mappings = 0, holes = 0;
     int error = 0;
     std::string step;
-    bool load(int dir);
+    bool load(const RuntimeRoot& root);
     uint64_t lookup(std::string_view name) const;
 private:
     uint64_t cursor = 0;

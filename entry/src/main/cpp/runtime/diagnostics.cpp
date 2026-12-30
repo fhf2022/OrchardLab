@@ -16,20 +16,20 @@ using namespace idroid::vm;
 using std::to_string;
 std::vector<std::string> inspect()
 {
-    File directory(AT_FDCWD, runtimeDir, true);
-    if (directory.fd < 0) {
-        if (errno == ENOENT) return {"info|runtime|absent"};
-        return {"fail|runtime|directory errno=" + to_string(errno)};
+    RuntimeRoot directory;
+    if (directory.error) {
+        if (directory.error == ENOENT) return {"info|runtime|absent"};
+        return {"fail|runtime|directory errno=" + to_string(directory.error)};
     }
     Cache cache;
-    if (!cache.load(directory.fd)) {
+    if (!cache.load(directory)) {
         return {"fail|runtime|" + cache.step + (cache.error ? " errno=" + to_string(cache.error) : "")};
     }
     std::vector<std::string> report;
     auto check = [&](std::string name, bool ok, std::string message) {
         report.push_back((ok ? "ok|" : "fail|") + name + "|" + message);
     };
-    check("runtime", cache.parts == 82, "24B156 · " + to_string(cache.parts) + " files");
+    check("runtime", cache.parts == 82, std::string(directory.installed ? "24B156 system · " : "24B156 · ") + to_string(cache.parts) + " files");
     check("cachemap", cache.mappings == 107 && cache.holes == 42 &&
         cache.memory.count() == cache.mappings + cache.holes + 1,
         to_string(cache.mappings) + " maps · " + to_string(cache.holes) + " guards");

@@ -116,7 +116,7 @@ bool rejectMalformed(const Image& image)
 }
 }
 
-bool LazyGuest::prepare(int directory, GuestLaunch& launch, LazyCheck& check)
+bool LazyGuest::prepare(const RuntimeRoot& directory, GuestLaunch& launch, LazyCheck& check)
 {
     check.present = true;
     const auto entry = reinterpret_cast<uintptr_t>(orchard_dynamic_main);

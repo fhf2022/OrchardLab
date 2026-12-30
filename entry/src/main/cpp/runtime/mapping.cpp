@@ -8,6 +8,19 @@
 
 namespace orchard::runtime {
 using namespace idroid::vm;
+RuntimeRoot::RuntimeRoot() : File(AT_FDCWD, runtimeDir, true)
+{
+    if (fd < 0) { error = errno; return; }
+    File system(fd, "system", true);
+    installed = system.fd >= 0;
+    if (!installed && errno != ENOENT) { error = errno; return; }
+    // fwprep publishes system/ atomically. Do not mix a broken installation
+    // with an older copy of dyld kept by diagnostic-only builds.
+    File root(installed ? system.fd : fd, "root", true);
+    if (root.fd < 0) error = (installed && errno == ENOENT) ? ENOTDIR : errno;
+    std::swap(fd, root.fd);
+}
+
 File::File(int parent, const char* name, bool directory)
     : fd(openat(parent, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | (directory ? O_DIRECTORY : O_NONBLOCK)))
 {
