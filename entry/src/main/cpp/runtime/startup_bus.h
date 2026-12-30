@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "boot.h"
+#include "slides.h"
 #include "a64.h"
 #include "vm.h"
 #include <unordered_map>
@@ -12,8 +13,13 @@ struct StartupBus final : a64::Bus {
     using Page = std::array<uint8_t, idroid::vm::kPage>;
     const Boot& boot;
     const Cache& cache;
+    Slides& slides;
     const uint64_t loader;
-    Bytes diskText{}, cacheText{}, programLinkedit{};
+    Bytes diskText{}, cacheText{}, programLinkedit{}, helperText{};
+    Image helper, system;
+    bool allowSystem = false;
+    bool enableHelper();
+    mutable unsigned helperFetches = 0, stubFetches = 0;
     std::unordered_map<uint64_t, Page> data;
     std::unordered_map<uint64_t, unsigned> permissions;
     std::unordered_set<uint64_t> removed;
@@ -54,7 +60,7 @@ struct StartupBus final : a64::Bus {
     std::vector<std::vector<int32_t>> permitted;
     unsigned queriesByName = 0, queriesById = 0, missingNames = 0;
 
-    StartupBus(const Boot& boot, const Cache& cache);
+    StartupBus(const Boot& boot, const Cache& cache, Slides& slides);
     Bytes fetch(uint64_t address) const override;
     bool allowed(uint64_t page, unsigned bit) const;
     bool allocate(uint64_t* x, bool map);

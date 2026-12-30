@@ -249,6 +249,10 @@ bool Cpu::transfer(uint32_t op)
         put(rs, observed);
         return true;
     }
+    if ((op & 0x3ffffc00) == 0x38bfc000) { // LDAPR, LDAPRB, LDAPRH
+        const unsigned bytes = 1u << kind;
+        return base % bytes == 0 && regTransfer(d, base, bytes, true, false);
+    }
     if ((op & 0x3f200c00) == 0x38200000) { // atomic read-modify-write
         const auto src = get((op >> 16) & 31);
         const auto bytes = 1u << kind;

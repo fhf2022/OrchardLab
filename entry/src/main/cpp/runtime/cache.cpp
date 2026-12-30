@@ -72,6 +72,10 @@ bool Cache::loadFile(int dir, const std::string& name, Bytes record)
         error = memory.map(addr, length, prot, f.fd, offset, max);
         if (error) return false;
         if (!j && !memory.view(addr, kPage).same(h)) return false;
+        if (full.u64(40) & 8) { // DYLD_CACHE_MAPPING_TEXT_STUBS
+            if (max != 5 || prot != 5) return false;
+            stubs.push_back(memory.view(addr, length, 5));
+        }
         const auto off = full.u64(24), n = full.u64(32);
         if (off || n) {
             if (max != 3 || off >= signature || n > signature - off || n < 24 ||

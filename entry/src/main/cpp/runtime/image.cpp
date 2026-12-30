@@ -80,6 +80,23 @@ bool Image::parse(Bytes bytes, const Space* cache)
                     if (link.fileSize || s.prot != 1) return false;
                     link = s;
                 }
+                if (cache && (name == "__TPRO_CONST" || name == "__DATA_CONST" || name == "__TEXT")) {
+                    for (uint32_t j = 0; j < c.u32(64); ++j) {
+                        const auto section = c.slice(72 + 80 * j, 80);
+                        const auto kind = section.string(0, 16);
+                        if (kind == "__init_offsets" && name == "__TEXT" &&
+                            section.string(16, 16) == name && section.u64(40) == 4 &&
+                            (section.u32(64) & 255) == 0x16 && s.contains(section.u64(32), 4)) {
+                            auto entry = cache->view(section.u64(32), 4);
+                            if (!entry || (entry.u32(0) & 3) || entry.u32(0) > s.size - 4) return false;
+                            initializer = s.address + entry.u32(0);
+                        }
+                        if (section.string(16, 16) != name || section.u64(40) != 8 ||
+                            !s.contains(section.u64(32), 8)) continue;
+                        if (name == "__TPRO_CONST" && kind == "__dyld_apis") apiSlot = section.u64(32);
+                        if (name == "__DATA_CONST" && kind == "__helper") helperSlot = section.u64(32);
+                    }
+                }
                 segments.push_back(s);
                 break;
             }

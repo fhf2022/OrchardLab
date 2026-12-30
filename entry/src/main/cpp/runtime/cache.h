@@ -19,6 +19,7 @@ struct Cache {
     uint32_t device = 0;
     std::unordered_map<std::string_view, uint64_t> images;
     std::vector<SlideTable> slides;
+    std::vector<Bytes> stubs;
     uint64_t size = 0, dynamic = 0, bytes = 0, dyld = 0, entry = 0;
     uint32_t parts = 0, mappings = 0, holes = 0;
     int error = 0;

@@ -6,7 +6,7 @@
 namespace orchard::runtime {
 using namespace idroid::vm;
 namespace {
-constexpr unsigned present = 1, selected = 2;
+constexpr unsigned present = 1, selected = 2, pending = 4;
 constexpr uint64_t targetMask = (1ull << 34) - 1;
 }
 
@@ -56,6 +56,7 @@ bool Slides::scan(const SlideTable& table)
             if (needed) ++stats.selectedPages;
             if (off == 0xffff) continue;
             if (off % 8) return false;
+            pageFlags[firstPage + i] |= pending;
             ++stats.nonempty;
             const auto base = reinterpret_cast<const uint8_t*>(table.address + uint64_t(i) * kPage);
             for (;;) {
@@ -86,20 +87,69 @@ bool Slides::scan(const SlideTable& table)
     return true;
 }
 
-bool Slides::materialize(Relocations& output) const
+bool Slides::materialize(Relocations& output)
 {
+    output = demanded;
     if (!stats.selectedPages || stats.selectedOutside) return false;
     for (const auto& table : cache.slides) {
         const auto firstPage = (table.address - kSharedRegionBase) / kPage;
         const Bytes h{table.info.data(), table.info.size()};
         for (uint32_t i = 0; i < h.u32(8); ++i) {
-            if (!(pageFlags[firstPage + i] & selected)) continue;
+            auto& state = pageFlags[firstPage + i];
+            if ((state & (selected | pending)) != (selected | pending)) continue;
             auto start = h.u16(24 + 2 * i);
             if (start != 0xffff && !output.cachePage(cache, table.address + uint64_t(i) * kPage, start))
                 return false;
+            state &= ~pending;
         }
     }
+    demanded = output;
     return output.updated == stats.selectedPointers && output.authenticated == stats.selectedAuth;
+}
+
+bool Slides::ensure(uint64_t page)
+{
+    if (page < kSharedRegionBase || page >= cache.dynamic || (page % kPage)) return false;
+    const auto index = (page - kSharedRegionBase) / kPage;
+    if (index >= pageFlags.size() || !(pageFlags[index] & present)) return false;
+    if (!(pageFlags[index] & pending)) return true;
+    const bool inSet = pageFlags[index] & selected;
+    if (!inSet && stats.extraPages >= 512) return false;
+    // Like Honguo's cache_pager, never accept caller-provided offsets or
+    // fixup lists. The checked cache tables are the only page directory.
+    for (const auto& table : cache.slides) {
+        if (page < table.address || page - table.address >= table.bytes) continue;
+        Bytes h{table.info.data(), table.info.size()};
+        const auto start = h.u16(24 + 2 * ((page - table.address) / kPage));
+        Relocations extra;
+        auto& records = inSet ? demanded : extra;
+        if (start == 0xffff || !records.cachePage(cache, page, start)) return false;
+        if (inSet) {
+            if (!firstDemand) firstDemand = page;
+            ++stats.neededPages;
+            stats.neededPointers = records.updated;
+            stats.neededAuth = records.authenticated;
+        } else {
+            ++stats.extraPages;
+            stats.extraPointers += extra.updated;
+            stats.extraAuth += extra.authenticated;
+        }
+        pageFlags[index] &= ~pending;
+        return true;
+    }
+    return false;
+}
+
+bool Slides::checkDemand()
+{
+    if (!firstDemand || !stats.neededPages || !stats.neededPointers) return false;
+    const auto before = demanded.updated;
+    const auto view = cache.memory.view(firstDemand, kPage);
+    if (!view || !ensure(firstDemand) || before != demanded.updated || ensure(firstDemand + 1) ||
+        ensure(cache.dynamic) || ensure(kSharedRegionBase - kPage)) return false;
+    for (const auto& r : cache.memory.regions())
+        if (r.guard) return !ensure(r.start);
+    return false;
 }
 
 bool Slides::inspect(const Resolver& graph, const Image& dyld)

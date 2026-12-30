@@ -5,7 +5,7 @@
 
 namespace orchard::runtime {
 using namespace idroid::vm;
-StartupBus::StartupBus(const Boot& boot, const Cache& cache) : boot(boot), cache(cache), loader(boot.pc - boot.loader.image.entry)
+StartupBus::StartupBus(const Boot& boot, const Cache& cache, Slides& slides) : boot(boot), cache(cache), slides(slides), loader(boot.pc - boot.loader.image.entry)
 {
     // Fields used by the early clock request. The interpreted counter
     // already has the 24 MHz guest frequency and needs no offset.
@@ -23,9 +23,37 @@ StartupBus::StartupBus(const Boot& boot, const Cache& cache) : boot(boot), cache
             programLinkedit = boot.memory.view(s.address, s.size, 1);
 }
 
+bool StartupBus::enableHelper()
+{
+    constexpr auto name = "/usr/lib/system/libdyld.dylib";
+    const auto address = cache.lookup(name);
+    if (!restarted || !sealing || !address || !helper.fromCache(cache.memory, address) ||
+        helper.installName != name || !helper.apiSlot || !helper.helperSlot) return false;
+    for (const auto& s : helper.segments)
+        if (s.prot == 5 && s.address == address) helperText = cache.memory.view(address, s.size, 5);
+    constexpr auto library = "/usr/lib/libSystem.B.dylib";
+    return helperText && system.fromCache(cache.memory, cache.lookup(library)) &&
+        system.installName == library && system.initializer && system.contains(system.initializer, 5);
+}
+
 Bytes StartupBus::fetch(uint64_t address) const
 {
-    if (imageInfo && address >= cache.dyld) return cacheText.slice(address - cache.dyld, 4);
+    if (imageInfo && address >= kSharedRegionBase) {
+        auto op = cacheText.slice(address - cache.dyld, 4);
+        if (!op && helperText) {
+            op = helperText.slice(address - helper.base, 4);
+            if (op) ++helperFetches;
+        }
+        if (!op && (system.initializer == address || (allowSystem && system.contains(address, 5))))
+            op = cache.memory.view(address, 4, 5);
+        if (!op && allowSystem) {
+            for (auto range : cache.stubs) {
+                op = range.slice(address - uintptr_t(range.data), 4);
+                if (op) { ++stubFetches; break; }
+            }
+        }
+        return op;
+    }
     if (restarted || address < loader) return {};
     return diskText.slice(address - loader, 4);
 }
@@ -148,6 +176,7 @@ bool StartupBus::read(uint64_t addr, void* out, size_t length)
             if (!bytes && queries) {
                 bytes = cache.memory.view(addr, n);
                 if (bytes) {
+                    if (page != cache.dynamic && !slides.ensure(page)) return false;
                     ++cacheReads;
                     dynamicRead |= page == cache.dynamic;
                     loaderRead |= addr >= cache.dyld && addr < cache.dyld + kPage;
@@ -184,11 +213,11 @@ bool StartupBus::write(uint64_t addr, const void* input, size_t length)
         const auto n = std::min<size_t>(length, kPage - offset);
         auto it = data.find(page);
         if (!allowed(page, 2)) return false;
-        if (page >= kSharedRegionBase && page < kAllocHint &&
-            (!boot.inCache.contains(addr, 3) || !boot.inCache.contains(addr + n - 1, 3))) return false;
+        if (page >= kSharedRegionBase && page < kAllocHint && !cacheData(page)) return false;
         if (it == data.end()) {
             auto raw = boot.memory.view(page, kPage, 3);
             if (!raw && cacheData(page)) {
+                if (!slides.ensure(page)) return false;
                 raw = cache.memory.view(page, kPage, permissions.contains(page) ? 1 : 3);
                 if (raw) ++cachePages;
             }

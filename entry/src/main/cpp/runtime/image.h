@@ -18,7 +18,8 @@ struct Segment {
 // The owner of the underlying file/cache must outlive its parsed views.
 struct Image {
     unsigned type = 0, subtype = 0;
-    uint64_t base = 0, entry = 0;
+    uint64_t initializer = 0;
+    uint64_t base = 0, entry = 0, apiSlot = 0, helperSlot = 0;
     std::string_view installName, linker;
     std::vector<Dependency> libraries;
     std::vector<Segment> segments;

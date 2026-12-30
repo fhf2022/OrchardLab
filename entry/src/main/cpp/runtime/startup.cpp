@@ -18,9 +18,9 @@ size_t Startup::matches(const Space& space) const
     return result;
 }
 
-void Startup::run(const Boot& boot, const Chains& loader, const Cache& cache, const Chains& program)
+void Startup::run(const Boot& boot, const Chains& loader, const Cache& cache, const Chains& program, Slides& slides, const Resolver& graph)
 {
-    StartupBus memory(boot, cache);
+    StartupBus memory(boot, cache, slides);
     a64::Cpu cpu{memory, boot.pc, boot.sp};
     cpu.run(500000);
     firstSteps = cpu.steps;
@@ -77,6 +77,43 @@ void Startup::run(const Boot& boot, const Chains& loader, const Cache& cache, co
                 memory.read(start + length - 1, &byte, 1) && !memory.write(start + length - 1, &byte, 1);
         }
     }
+    if (sealed && memory.enableHelper()) {
+        cpu.reason = "unsupported";
+        systemEntry = cpu.run(70000000, memory.system.initializer);
+    }
+    uint64_t api = 0, helper = 0;
+    const bool apiReady = memory.helper.apiSlot && memory.read(memory.helper.apiSlot, &api, 8) && api &&
+        memory.read(memory.helper.helperSlot, &helper, 8) && helper;
+    const auto initial = cache.memory.view(memory.helper.apiSlot, 8);
+    apiLink = apiReady && memory.helperFetches != 0 && initial && initial.u64(0) != api;
+    if (systemEntry) {
+        uint64_t vars[5]{}, argv = 0, env = 0, name = 0;
+        uint32_t argc = 0;
+        std::string progname;
+        const bool globals = memory.read(cpu.x[4], vars, sizeof vars) &&
+            memory.read(vars[1], &argc, 4) && memory.read(vars[2], &argv, 8) &&
+            memory.read(vars[3], &env, 8) && memory.read(vars[4], &name, 8) && memory.readString(name, progname);
+        argsOk = cpu.x[0] == 1 && cpu.x[1] == boot.sp + 16 && cpu.x[2] == boot.sp + 32 && cpu.x[3] == boot.sp + 48;
+        varsOk = globals && vars[0] == boot.program.image.base && argc == 1 && argv == cpu.x[1] &&
+            env == cpu.x[2] && progname == "launchd";
+        if (argsOk && varsOk && apiLink) {
+            memory.allowSystem = true;
+            initStart = cpu.steps;
+            cpu.reason = "unsupported";
+            Symbol target;
+            const auto variables = cpu.x[4];
+            if (graph.lookup("/usr/lib/system/libsystem_kernel.dylib", "___libkernel_init", target) == Match::Found &&
+                target.address && !target.resolver && cpu.run(70000000, target.address)) {
+                kernelEntry = cpu.x[1] == boot.sp + 32 && cpu.x[2] == boot.sp + 48 &&
+                    cpu.x[3] == variables && memory.system.contains(cpu.x[0]) && memory.system.contains(cpu.x[30], 5);
+                initSteps = cpu.steps - initStart;
+                stubs = memory.stubFetches;
+            }
+        }
+    }
+    pageCheck = slides.checkDemand();
+    demandPages = slides.stats.neededPages;
+    demandSites = slides.stats.neededPointers;
     cacheQueries = memory.queries;
     cacheReads = memory.cacheReads;
     fileID = memory.fileID && memory.dynamicRead && memory.loaderRead;

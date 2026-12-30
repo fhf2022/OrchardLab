@@ -93,9 +93,9 @@ std::vector<std::string> inspect()
         check("bootcpu", verified == 256, to_string(verified) + " / 256");
         check("bootguard", a64::rejectsUnsupported(), "5 / 5");
         Relocations placed, pages;
-        const bool fixed = scanned && hardware && slides.materialize(pages);
         Startup startup;
-        if (fixed) startup.run(boot, loader, cache, main);
+        if (scanned && hardware) startup.run(boot, loader, cache, main, slides, resolver);
+        const bool fixed = scanned && hardware && slides.materialize(pages);
         check("bootstart", startup.task && startup.calls && startup.stores,
             startup.task ? to_string(startup.firstSteps) + " A64 · task_self_trap" : startup.stop);
         check("bootipc", startup.dispatched && startup.reply && startup.detached,
@@ -121,6 +121,15 @@ std::vector<std::string> inspect()
         check("bootfile", startup.launchFile, "stat64 · mmap · F_GETPATH · munmap");
         check("bootpathguard", startup.fileGuard, "3 negative");
         check("bootsealed", startup.sealed, to_string(startup.bindSteps) + " A64 · 32 KiB R");
+        check("bootpager", startup.pageCheck && startup.demandPages == 9 && startup.demandSites == 6631,
+            to_string(startup.demandPages) + " pages · " + to_string(startup.demandSites) + " sites");
+        check("bootapis", startup.apiLink, "libdyld · __dyld_apis + __helper");
+        check("bootsystem", startup.systemEntry && startup.argsOk && startup.varsOk,
+            to_string(startup.initStart) + " A64 · argv + envp + apple + ProgramVars");
+        check("bootstubs", startup.stubs == 3 && cache.stubs.size() == 36, "3 A64 · " +
+            to_string(cache.stubs.size()) + " stub regions");
+        check("bootkernel", startup.kernelEntry && startup.initSteps == 22,
+            to_string(startup.initSteps) + " A64 · __libkernel_init");
         const Resolution exported = result;
         Selectors selectors;
         const bool chosen = fixed && selectors.run(cache, resolver, result);
