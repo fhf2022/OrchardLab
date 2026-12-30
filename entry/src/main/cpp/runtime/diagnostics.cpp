@@ -3,6 +3,8 @@
 #include "boot.h"
 #include "slides.h"
 #include "selector.h"
+#include "startup.h"
+#include "a64.h"
 #include <sys/auxv.h>
 #include <asm/hwcap.h>
 #include "../layout.h"
@@ -87,6 +89,13 @@ std::vector<std::string> inspect()
             to_string(stats.selectedPages) + " pages · " + to_string(stats.selectedPointers) + " sites · " +
             to_string(stats.selectedAuth) + " auth");
         const bool hardware = getauxval(AT_HWCAP) & HWCAP_PACA;
+        auto verified = a64::compareNative();
+        check("bootcpu", verified == 256, to_string(verified) + " / 256");
+        check("bootguard", a64::rejectsUnsupported(), "5 / 5");
+        Startup startup;
+        if (hardware && scanned) startup.run(boot, loader);
+        check("bootstart", startup.task && startup.calls && startup.stores,
+            startup.task ? to_string(startup.steps) + " A64 · task_self_trap" : startup.stop);
         Relocations placed, pages;
         const bool fixed = scanned && hardware && slides.materialize(pages);
         Selectors selectors;
@@ -97,6 +106,9 @@ std::vector<std::string> inspect()
         const bool staged = chosen &&
             placed.apply(cache, boot.memory, boot.loader.image, boot.pc - boot.loader.image.entry, loader, {}) &&
             placed.apply(cache, boot.memory, exe, 0, main, result);
+        const auto identical = startup.matches(boot.memory);
+        check("bootcompare", staged && identical == loader.sites.size(),
+            to_string(identical) + " / " + to_string(loader.sites.size()));
         check("fiximage", staged && placed.updated == 4304 && placed.authenticated == 1956 &&
             placed.deferred == 0, to_string(placed.updated) + " private · " +
             to_string(placed.authenticated) + " auth · " + to_string(placed.deferred) + " stub sites");
