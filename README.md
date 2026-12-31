@@ -19,12 +19,12 @@ OrchardLab 把 [iDroid](https://github.com/tiann/iDroid) 的 iOS 用户态内核
 
 Windows 主机需要 PowerShell 7、DevEco Studio 及其本地 SDK、Git 和 Python 3.9+。首次构建会联网获取固定版本的源码、依赖和 Go 1.26.12。全新检出默认从源码构建基础包，无需登录 GitHub 或使用 Mac。若本地已有 `out/tools/guest.zip`，默认核对其 SHA-256 后加入辅助程序。详见[构建选项与辅助程序](docs/build.md)。开发者证书和调试 profile 由使用者自行配置。
 
-1. 执行 `./scripts/prepare.ps1`，在本地配置 DevEco 的手机调试签名。执行 `./scripts/build.ps1`。原生内核版本、鸿果版本、补丁顺序和应用后 Git 树在 `scripts/prepare-native.ps1` 中校验。
+1. 执行 `./scripts/prepare.ps1`，在本地配置 DevEco 的手机调试签名。执行 `./scripts/build.ps1`，需要桌面 GPU 合成时使用 `./scripts/build.ps1 -WithGpu`。原生内核版本、鸿果版本、补丁顺序和应用后 Git 树在 `scripts/prepare-native.ps1` 中校验。
 2. 执行 `./scripts/test-phone.ps1 -Target '<手机 HDC 标识>'`。脚本会检查机型类别、安装本项目的签名调试包并点击“运行诊断”。日常打开 HAP 直接显示启动页，无需等待诊断。如将目标标识保存在忽略跟踪的 `out/phone.local`，后续可以省略参数。
 3. 执行 `python -B scripts/fetch-phone.py`。通过上游下载器解析苹果固件的 ZIP 目录，只在用户 Downloads 下的 `OrchardLab/members-24B156` 写入四个所需组件。已存在的不同文件会保留并报错。
-4. 执行 `./scripts/sync-firmware.ps1 -Target '<手机 HDC 标识>'`。核对每个组件的 SHA-256。点“检查卷”验证设备树和 OS 卷首块，点“安装系统”运行原版 fwprep。第一次安装需要联网，HAP 只声明普通联网权限。安装期间请保留当前应用和 HDC 连接。
-5. 在 PLR-AL30 上建议点“精简启动”，该模式减少硬件、音频及云端服务。点“标准启动”可切换到完整服务清单。两种模式从同一份原始定义生成，共用一个数据盘。看见苹果标志后等待主屏幕，向左滑到第二页可打开实用工具里的计算器。画面底部上滑返回。右上角的“停止”会结束本次会话并保留卷。
-6. 已安装系统时，在应用前台运行 `./scripts/test-boot.ps1 -Target '<手机 HDC 标识>' -Lean -MinFrames 2` 交叉核对主窗口、SpringBoard 里程碑和原生帧记录。对已运行的会话改用 `-Observe`。仅在带辅助程序的构建中加 `-RequireStartup`，同时检查 SpringBoard 的启动完成通知。桌面内容和触摸仍需单独核对。加 `-StopAfter` 时，脚本还会核对返回启动页及该应用 UID 下只余原宿主进程。
+4. 执行 `./scripts/sync-firmware.ps1 -Target '<手机 HDC 标识>'`。核对每个组件的 SHA-256。点“检查卷”验证设备树和 OS 卷首块，点“安装系统”运行原版 fwprep。第一次安装需要联网。HAP 声明 `INTERNET` 和 `GET_WIFI_INFO`，后者用于同步当前 Wi-Fi 的连接状态、信号和链路参数。安装期间请保留当前应用和 HDC 连接。
+5. 在 PLR-AL30 上选择“精简 GPU”测试系统合成和视频解码，也可点“精简 CPU”使用软件合成。未打包 GPU 组件时仅提供软件合成。“标准启动”使用完整服务清单。各模式共用数据盘。看见苹果标志后等待主屏幕，向左滑到第二页可打开实用工具里的计算器。画面底部上滑返回。右上角的“停止”会结束本次会话并保留卷。
+6. 已安装系统时，在应用前台运行 `./scripts/test-boot.ps1 -Target '<手机 HDC 标识>' -Lean -MinFrames 2` 交叉核对主窗口、SpringBoard 里程碑和原生帧记录。测试精简 GPU 时将 `-Lean` 改为 `-Gpu`。对已运行的会话改用 `-Observe`。仅在带辅助程序的构建中加 `-RequireStartup`，同时检查 SpringBoard 的启动完成通知。桌面内容和触摸仍需单独核对。加 `-StopAfter` 时，脚本还会核对返回启动页及该应用 UID 下只余原宿主进程。
 
 ### 目录与诊断
 

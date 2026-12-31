@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "macos/session.h"
-#include "ohos/cache_history.h"
-#include "fork_data.h"
+#include "phone_frames.h"
 #include "fixtures/ikernel_root.h"
 #include "kernel/vm.h"
 #include "kernel/darwin.h"
@@ -15,6 +14,12 @@
 #include <unistd.h>
 
 int honguo_ikernel_main(int argc, char** argv);
+
+// Called only on the isolated worker before starting the supervisor.
+extern "C" __attribute__((visibility("default"))) void OrchardAttachFrames(orchard::frames::Pool* pool)
+{
+    orchard::frames::current.store(pool, std::memory_order_release);
+}
 
 extern "C" __attribute__((visibility("default"))) bool OrchardHasGraphics()
 {
@@ -124,8 +129,6 @@ int phoneEntry(int argc, char** argv)
             return 124;
         }
         if (chdir(home.c_str())) return 124;
-        if (full && !format && honguo::cache_text::history && honguo::cache_text::history->phoneLean)
-            orchard::boot::compactData();
         idroid::vm::g_guest_hi = phoneTop;
         dprintf(2, "orchard-root type=%s top=72\n", format ? "staging" : full ? "system" : "diagnostic");
         return honguo_ikernel_main(argc, argv);

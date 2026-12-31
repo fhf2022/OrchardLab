@@ -151,6 +151,11 @@ func orchardServices(lean bool, zone string) error {
 		return err
 	}
 	phoneTimeZone(root, zone)
+	// iDroid's en0 service matches the one published by idroid-dns.
+	// As upstream, a failed refresh should not prevent a boot.
+	if err := syncWifiService(root, true); err != nil {
+		fmt.Println("step wifi-service skipped")
+	}
 	if err := orchardBootPreferences(root); err != nil {
 		return err
 	}

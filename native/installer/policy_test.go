@@ -86,30 +86,55 @@ func TestVideoServices(t *testing.T) {
 	}
 }
 
+func TestLeanXPCOnDemand(t *testing.T) {
+	for _, label := range []string{"com.apple.WirelessRadioManager", "com.apple.aonsensed", "com.apple.bluetoothd", "com.apple.timed"} {
+		job := map[string]any{"Label": label, "MachServices": map[string]any{"example": true},
+			"RunAtLoad": true, "LaunchEvents": map[string]any{}, "KeepAlive": true}
+		jobs := map[string]any{"job": job}
+		if orchardFilter(jobs, map[string]bool{label: true}, nil, nil) != 0 ||
+			jobs["job"] == nil || job["MachServices"] == nil || job["RunAtLoad"] != nil ||
+			job["LaunchEvents"] != nil || job["KeepAlive"] != nil {
+			t.Fatalf("%s should start only on client request", label)
+		}
+	}
+}
+
+func TestLeanAPFS(t *testing.T) {
+	label := "com.apple.filesystems.apfs_iosd"
+	job := map[string]any{"Label": label, "Program": "/System/Library/Filesystems/apfs.fs/apfs_iosd", "LaunchEvents": map[string]any{"com.apple.xpc.activity": true}}
+	jobs := map[string]any{"apfs": job}
+	if orchardFilter(jobs, map[string]bool{label: true}, nil, nil) != 0 ||
+		jobs["apfs"] == nil || job["LaunchEvents"] != nil || job["Program"] == nil {
+		t.Fatal("keep file-system job without disk maintenance events")
+	}
+}
+
 func TestLeanServices(t *testing.T) {
-	core := map[string]bool{"com.apple.tccd": true, "com.apple.audiomxd": true}
+	core := map[string]bool{"com.apple.tccd": true, "com.apple.audiomxd": true,
+		"com.apple.aonsensed": true, "com.apple.bluetoothd": true}
 	eager := map[string]bool{"com.apple.chronod": true}
 	jobs := map[string]any{"unknown": 42}
-	for _, label := range []string{"tccd", "chronod", "nanoregistryd", "nanoregistrylaunchd", "dasd", "systemstatusd", "audiomxd"} {
+	for _, label := range []string{"tccd", "chronod", "nanoregistryd", "nanoregistrylaunchd", "dasd", "systemstatusd", "audiomxd", "aonsensed", "bluetoothd"} {
 		// Even when the program overlaps the list, these labels win.
 		jobs[label] = map[string]any{"Label": "com.apple." + label, "Program": "/usr/libexec/healthd"}
 	}
 	for _, program := range []string{"installd", "SpringBoard", "profiled", "backboardd", "mDNSResponder", "healthd_helper",
 		"FileProvider", "FileCoordination", "bird", "syncdefaultsd",
 		"storekitd", "mobileactivationd", "manageddeviced", "deviceaccessd", "appstored_helper",
-		"lsd", "idroid-installd", "idroid-dns", "trustd"} {
+		"lsd", "idroid-installd", "idroid-dns", "trustd", "wifid", "appprotectiond", "akd"} {
 		jobs[program] = map[string]any{"Label": "com.apple." + program, "Program": "/usr/libexec/" + program}
 	}
 	keep := make(map[string]any)
 	for key, val := range jobs {
 		keep[key] = val
 	}
-	for _, name := range []string{"bluetoothd", "healthd", "apsd", "mediaanalysisd",
+	for _, name := range []string{"seld", "healthd", "apsd", "mediaanalysisd",
+		"findmy.findmylocated", "icloud.searchpartyd", "purplebuddy.budd", "assetsubscriptiond", "DragUI.druid", "mobilerepaird", "biomed",
 		"appstored", "appstorecomponentsd", "amsaccountsd", "itunesstored", "jetpackassetd"} {
 		jobs[name] = map[string]any{"Label": "com.apple." + name, "Program": "/usr/libexec/" + name}
 	}
 	exe := func(j map[string]any) string { return j["Program"].(string) }
-	if n := orchardFilter(jobs, core, eager, exe); n != 9 || !reflect.DeepEqual(jobs, keep) {
+	if n := orchardFilter(jobs, core, eager, exe); n != 16 || !reflect.DeepEqual(jobs, keep) {
 		t.Fatalf("unexpected retained jobs after removing %d entries", n)
 	}
 	if orchardFilter(jobs, core, eager, exe) != 0 {

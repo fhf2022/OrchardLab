@@ -2,6 +2,9 @@
 #include "native_session.h"
 #include "video_link.h"
 #include "phone_status.h"
+#include "phone_frames.h"
+#include <hilog/log.h>
+#include <new>
 #include "macos/session.h"
 #include "macos/panel.h"
 #include <atomic>
@@ -73,6 +76,8 @@ uint32_t appFault()
     return active.load() == 1 ? phoneAppFault.load() : 0;
 }
 static constexpr char files[] = "/data/storage/el2/base/haps/entry/files";
+static constexpr char homeMarker[] = "/data/storage/el2/base/haps/entry/files/orchard-runtime/"
+    "24B156/system/root/private/var/idroid/home-ready";
 static constexpr char logPath[] = "/data/storage/el2/base/haps/entry/files/orchard-installer.log";
 
 void requestStop()
@@ -103,15 +108,14 @@ std::string sessionStatus()
     if (action == 4) return "newfs";
     if (action == 1) {
         const auto steps = phonePrograms.load();
-        if (steps & 8) {
+        if (steps & honguo::phoneShellEntered) {
             // idroid-installd writes this after SpringBoard posts
             // com.apple.springboard.finishedstartup. The preparer removes
             // the previous session's marker before the guest starts.
-            static constexpr char ready[] = "/data/storage/el2/base/haps/entry/files/orchard-runtime/"
-                "24B156/system/root/private/var/idroid/home-ready";
-            if (tail(ready) == "1\n") return "SpringBoard 启动完成";
+            if (tail(homeMarker) == "1\n") return "SpringBoard 启动完成";
             return "已启动 SpringBoard";
         }
+        if (steps & honguo::phoneShellRestarted) return "SpringBoard 重新启动中";
         if (steps & 16) return "已启动 backboardd";
         if (steps & 4) return "挂载系统卷";
         if (steps & 2) return "检查文件系统";
@@ -468,14 +472,25 @@ std::string runPhone(int action)
             if (stopped.load()) return "stopped";
             if (result) return "services exit=" + std::to_string(result);
         }
-        GraphicsHost host;
-        if (graphics) {
-            const auto problem = host.openDevice();
+        // The attempt owns graphics, panel, media links and a fresh supervisor.
+        // Let them all shut down before starting the one permitted retry.
+        for (int attempt = 1; ; ++attempt) {
             if (stopped.load()) return "stopped";
-            if (!problem.empty()) return problem + "，可使用精简启动";
+            GraphicsHost host;
+            if (graphics) {
+                const auto problem = host.openDevice();
+                if (stopped.load()) return "stopped";
+                if (!problem.empty()) return problem + "，可使用精简启动";
+            }
+            bool retry = false;
+            auto note = nativeTrial(2, nullptr, lean, host.fd(), attempt == 1 && lean ? &retry : nullptr);
+            if (stopped.load()) return "stopped";
+            if (!retry) return "boot " + note;
+            OH_LOG_Print(LOG_APP, LOG_WARN, 0x3100, "OrchardBoot",
+                "early launchd assertion 24B156+257104, no frames, retrying once");
+            phonePrograms.store(0);
+            phoneAppFault.store(0);
         }
-        auto note = nativeTrial(2, nullptr, lean, host.fd());
-        return stopped.load() ? "stopped" : "boot " + note;
     }
     int result = prepare(action == 3 ? 1 : 0);
     if (result == 42 && !stopped.load()) {
@@ -492,7 +507,29 @@ std::string runPhone(int action)
     return "installer exit=" + std::to_string(result) + " " + sessionStatus();
 }
 
-std::string nativeTrial(int mode, bool* success, bool lean, int graphics)
+// The guest launchd in this particular build sometimes exits at a known
+// assertion right after the first group of jobs is spawned. A fresh attempt
+// can proceed. Match the supervisor's own termination record for this PID,
+// not a previous run or an arbitrary abort in an application.
+static bool earlyLaunchAssertion(const Report& report)
+{
+    if (report.pid <= 0 || report.stage != Stage::Failed || report.error != EIO ||
+        report.exitCode != 134 || report.signal || honguo::panel::frameCount()) return false;
+    const std::string path = std::string(files) + "/orchard-boot.log";
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return false;
+    struct stat st{};
+    std::string part;
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0) {
+        part.resize(st.st_size > 65536 ? 65536 : size_t(st.st_size));
+        if (pread(fd, part.data(), part.size(), st.st_size - off_t(part.size())) != ssize_t(part.size()))
+            part.clear();
+    }
+    close(fd);
+    return knownLaunchAbort(part, report.pid);
+}
+
+std::string nativeTrial(int mode, bool* success, bool lean, int graphics, bool* earlyAbort)
 {
     const bool phone = mode != 0, boot = mode >= 2;
     static auto handle = dlopen("libhonguo_ikernel.so", RTLD_NOW | RTLD_LOCAL);
@@ -508,12 +545,33 @@ std::string nativeTrial(int mode, bool* success, bool lean, int graphics)
     int32_t pid = -1;
     const auto result = OH_Ability_StartNativeChildProcess(phone ? "libhonguo_ikernel.so:RunOrchardPhone" : kChild, args, options, &pid);
     const bool local = result == NCP_ERR_MULTI_PROCESS_DISABLED;
+    // Declared before PanelGuard: the receiver must stop before the shared
+    // pixels are released. Each boot has a separate, anonymous mapping.
+    struct PhoneFrames {
+        frames::Pool* pool = nullptr;
+        ~PhoneFrames() {
+            if (!pool) return;
+            frames::current.store(nullptr, std::memory_order_release);
+            munmap(pool, sizeof *pool);
+        }
+    } display;
     if (local) {
         const auto owner = getpid();
+        auto attach = reinterpret_cast<void (*)(frames::Pool*)>(dlsym(handle, "OrchardAttachFrames"));
+        if (mode == 2 && lean && attach) {
+            void* memory = mmap(nullptr, sizeof(frames::Pool), PROT_READ | PROT_WRITE,
+                                MAP_ANONYMOUS | MAP_SHARED, -1, 0);
+            if (memory != MAP_FAILED) {
+                display.pool = new (memory) frames::Pool;
+                display.pool->state.client = uint32_t(owner);
+                frames::current.store(display.pool, std::memory_order_release);
+            }
+        }
         pid = fork();
         if (!pid) {
             close(sockets[0]);
             if (graphics >= 0) close(graphics);
+            if (display.pool) attach(display.pool);
             prctl(PR_SET_PDEATHSIG, SIGKILL);
             if (owner != getppid()) _exit(125);
             entry(args);
@@ -541,16 +599,21 @@ std::string nativeTrial(int mode, bool* success, bool lean, int graphics)
     request.phoneGraphics = graphics >= 0 ? 1 : 0;
     const std::string phoneHome = std::string(files) + "/orchard-runtime/24B156/system";
     const std::string gaugePath = phoneHome + "/battery.sock";
-    status::GaugeLink gauge;
+    const std::string wifiPath = phoneHome + "/wifi.sock";
+    status::StatusLink<status::Battery> gauge;
+    status::StatusLink<status::Wifi> wifi;
     if (mode == 2 && status::snapshot().gauge.valid() &&
         !access((phoneHome + "/root/.system-volume").c_str(), R_OK)) request.phoneBattery = 1;
+    if (mode == 2 && status::snapshot().wifi.valid() &&
+        !access((phoneHome + "/root/.system-volume").c_str(), R_OK)) request.phoneWifi = 1;
     orchard::video::Link video;
     if (mode == 2 && lean && request.phoneGraphics &&
         video.start(phoneHome))
         request.phoneVideo = 1;
     Report report{};
-    bool done = false;
+    bool done = false, graphicsLost = false;
     using Clock = std::chrono::steady_clock;
+    const auto startTime = Clock::now();
     const auto deadline = mode == 2 ? Clock::time_point::max() : Clock::now() + std::chrono::seconds(boot ? 120 : 10);
     if (send(sockets[0], &request, sizeof request, MSG_NOSIGNAL) == sizeof request) {
         // Only the session owner writes the control socket. Inspect the
@@ -560,10 +623,13 @@ std::string nativeTrial(int mode, bool* success, bool lean, int graphics)
         auto checkAt = Clock::now();
         auto stopAt = checkAt + std::chrono::minutes(5);
         PhoneWork sent = PhoneWork::Idle;
+        PhoneStartup startup;
         auto nextReading = Clock::now();
         while (!done && !(boot && stopped.load()) && Clock::now() < deadline) {
-            if (request.phoneBattery && Clock::now() >= nextReading) {
-                gauge.update(gaugePath.c_str());
+            if ((request.phoneBattery || request.phoneWifi) && Clock::now() >= nextReading) {
+                const auto reading = status::snapshot();
+                if (request.phoneBattery) gauge.update(gaugePath.c_str(), reading.gauge);
+                if (request.phoneWifi) wifi.update(wifiPath.c_str(), reading.wifi);
                 nextReading = Clock::now() + std::chrono::milliseconds(200);
             }
             if (lean && mode == 2) {
@@ -579,18 +645,31 @@ std::string nativeTrial(int mode, bool* success, bool lean, int graphics)
                     const bool pending = now < stopAt && (state == "staging" || state == "queued" ||
                         state == "checking" || state == "moving" || state == "registering" ||
                         state == "restoring" || state == "waiting");
-                    const auto work = pending ? PhoneWork::Installing : PhoneWork::Idle;
+                    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - startTime);
+                    const bool ready = !startup.finished && startup.readyAt < 0 &&
+                        (phonePrograms.load() & honguo::phoneShellEntered) && tail(homeMarker) == "1\n";
+                    const auto stage = startup.sample(elapsed.count(), ready, honguo::panel::frameCount());
+                    const auto work = pending ? PhoneWork::Installing : stage;
                     if (work != sent && send(sockets[0], &work, sizeof work,
                             MSG_DONTWAIT | MSG_NOSIGNAL) == sizeof work) sent = work;
-                    checkAt = pending || work != sent ? now + std::chrono::milliseconds(800)
-                                                     : Clock::time_point::max();
+                    checkAt = pending || !startup.finished || work != sent
+                        ? now + std::chrono::milliseconds(800) : Clock::time_point::max();
                 }
             }
-            pollfd wait{sockets[0], POLLIN, 0};
-            const auto ready = poll(&wait, 1, 200);
+            // The GPU owns the Metal objects of this session. Losing its
+            // control peer makes further presentation impossible. Leave the
+            // dead session instead of displaying an unresponsive black panel.
+            pollfd wait[] = {{sockets[0], POLLIN, 0}, {graphics, 0, 0}};
+            const auto ready = poll(wait, 2, 200);
             if (ready < 0 && errno == EINTR) continue;
             if (!ready) continue;
-            if (ready < 0 || !(wait.revents & POLLIN) ||
+            if (ready > 0 && wait[1].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+                graphicsLost = true;
+                OH_LOG_Print(LOG_APP, LOG_ERROR, 0x3100, "OrchardBoot",
+                    "GPU peer lost, ending guest, frames=%{public}u", honguo::panel::frameCount());
+                break;
+            }
+            if (ready < 0 || !(wait[0].revents & POLLIN) ||
                 recv(sockets[0], &report, sizeof report, MSG_TRUNC) != sizeof report) break;
             if (mode == 2) {
                 phonePrograms.store(report.phonePrograms);
@@ -615,6 +694,10 @@ std::string nativeTrial(int mode, bool* success, bool lean, int graphics)
         if (reaped != pid || !WIFEXITED(status) || WEXITSTATUS(status))
             return prefix + "supervisor status=" + std::to_string(status);
     } else if (!done) OH_Ability_KillChildProcess(pid);
+    if (graphicsLost) return "GPU 进程已退出，请重新启动来宾";
+    if (earlyAbort && local && done && mode == 2 && lean && !stopped.load() &&
+        Clock::now() - startTime < std::chrono::seconds(15) && earlyLaunchAssertion(report))
+        *earlyAbort = true;
     if (!boot && done && report.stage == Stage::Exited && !report.error && !report.signal &&
         report.exitCode == HONGUO_GUEST_EXIT && !strcmp(report.output, HONGUO_GUEST_ARGUMENT))
         return prefix + "Honguo ikernel exit=42";

@@ -1,6 +1,6 @@
 # 构建选项与辅助程序
 
-先按 [README](../README.md#在手机上复现) 准备 DevEco 和调试签名。在仓库根目录用 PowerShell 7 选择下列一种方式构建。两种包都使用同一套原生 ARM64 内核、fwprep 和显示链路。包的选项与启动页的“精简启动”和“标准启动”相互独立。
+先按 [README](../README.md#在手机上复现) 准备 DevEco 和调试签名。在仓库根目录用 PowerShell 7 选择下列一种方式构建。各构建共用原生 ARM64 内核和 fwprep。辅助程序与 GPU 是两个独立的构建选项。
 
 | 命令 | 辅助程序来源 |
 | --- | --- |
@@ -9,13 +9,25 @@
 | `./scripts/build.ps1 -GuestMode Upstream` | 优先使用同一份已校验归档。缺少时通过已登录 GitHub 的 `gh` 获取固定的 iDroid Actions 归档。归档有保留期限，过期后请用基础包或自行编译 |
 | `./scripts/build.ps1 -LocalGuestSha256 '<64 位十六进制摘要>'` | 仅使用下文的 `out/tools/guest-local.zip`，每次都要显式传入摘要 |
 
-基础包不附带 iDroid 的安装辅助程序、DNS 辅助程序和音频驱动。已在手机已有系统卷上验证主屏幕和设置。带辅助程序的精简模式会注册 `idroid-installd`，由它接收 SpringBoard 启动完成通知。标准模式还会注册 `idroid-dns`。程序是否被打包不能证明应用安装、网络或音频功能正常。
+基础包不附带 iDroid 的安装辅助程序、DNS 辅助程序和音频驱动。已在手机已有系统卷上验证主屏幕和设置。带辅助程序时，精简和标准模式都注册 `idroid-installd` 与 `idroid-dns`。前者接收 SpringBoard 启动完成通知。程序是否被打包不能证明应用安装、网络或音频功能正常。
 
 已安装系统后，保持 HAP 启动页在前台。基础包可运行以下检查。带辅助程序的包可再加 `-RequireStartup`。脚本只检查指定里程碑，主屏幕内容和点按需另外核对。
 
 ```powershell
 ./scripts/test-boot.ps1 -Target '<手机 HDC 标识>' -Lean -MinFrames 2 -StopAfter
 ```
+
+## 桌面 GPU 合成
+
+在上述构建命令上加 `-WithGpu` 可打包鸿果的 OHOS 图形组件。首次运行会准备 Rust 工具链并编译，后续构建会校验并复用本地缓存。在已安装系统且有辅助程序的手机上，从启动页执行以下命令。
+
+```powershell
+./scripts/build.ps1 -WithGpu
+./scripts/test-phone.ps1 -Target '<手机 HDC 标识>' -Runs 1
+./scripts/test-boot.ps1 -Target '<手机 HDC 标识>' -Gpu -RequireStartup -MinFrames 2
+```
+
+在 Windows 安装 x86-64 MinGW-w64 并把 `g++` 加入 PATH 后，可用 `./scripts/test-frames.ps1` 离线验证启动阶段、共享帧交接、重连和套接字回退。此测试沿用手机构建所用的面板头文件。
 
 ## 在 Mac 上自行构建可选组件
 

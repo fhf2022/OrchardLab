@@ -9,8 +9,8 @@ try {
         ($manifest.module.deviceTypes -join ',') -cne 'phone' -or $manifest.module.mainElement -cne 'EntryAbility') {
         throw 'Unexpected phone package metadata'
     }
-    if (($manifest.module.requestPermissions.name -join ',') -cne 'ohos.permission.INTERNET') {
-        throw 'Only the normal networking permission is expected.'
+    if (($manifest.module.requestPermissions.name -join ',') -cne 'ohos.permission.INTERNET,ohos.permission.GET_WIFI_INFO') {
+        throw 'Unexpected HAP permissions. Only internet and Wi-Fi status are used.'
     }
     foreach ($required in @('ets/modules.abc','libs/arm64-v8a/libc++_shared.so')) {
         if (!$zip.GetEntry($required).Length) { throw "Missing $required" }

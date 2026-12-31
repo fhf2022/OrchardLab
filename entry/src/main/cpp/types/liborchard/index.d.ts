@@ -10,6 +10,8 @@ export interface PanelInfo {
   appFault: number;
 }
 export const panelSurface: (id: string, attached: boolean) => number;
+export const wifiStatus: (state: number, rssi: number, frequency: number, speed: number, address: number,
+  mask: number, gateway: number) => void;
 export const phoneStatus: (zone: string, percent: number, state: number, plug: number, present: number,
   temperature: number, millivolts: number, milliamps: number) => void;
 export const panelState: () => PanelInfo;

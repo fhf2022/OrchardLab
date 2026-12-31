@@ -4,7 +4,8 @@
 #include <string>
 namespace orchard {
 bool graphicsAvailable();
-std::string nativeTrial(int mode, bool* success = nullptr, bool lean = false, int graphics = -1);
+std::string nativeTrial(int mode, bool* success = nullptr, bool lean = false, int graphics = -1,
+                        bool* earlyAbort = nullptr);
 std::string nativeLayout();
 std::string runPhone(int action);
 std::string sessionStatus();

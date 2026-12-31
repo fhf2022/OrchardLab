@@ -12,7 +12,8 @@ set(HONGUO_HOST_INCLUDE "${port}")
 add_compile_options("-ffile-prefix-map=${root}=.")
 add_subdirectory("${sources}/idroid" ikernel)
 target_compile_options(ikernel PRIVATE -O2)
-target_compile_definitions(ikernel PRIVATE HONGUO_DISK_WORKER HONGUO_DEBUG_FAULTS)
+target_compile_definitions(ikernel PRIVATE HONGUO_DISK_WORKER HONGUO_DEBUG_FAULTS ORCHARD_FRAMES)
+target_include_directories(ikernel PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # Match Honguo's debug session ABI including its own three-file smoke test.
 add_library(honguo_ikernel SHARED session.cpp "${app}/macos/child.cpp" "${app}/macos/supervisor.cpp"
@@ -21,7 +22,7 @@ include("${port}/ohos/links.cmake")
 honguo_guest_links(honguo_ikernel)
 target_compile_definitions(honguo_ikernel PRIVATE HONGUO_TEST_ROOT)
 target_compile_options(honguo_ikernel PRIVATE -O2 -Wall -Wextra -fvisibility=hidden)
-target_include_directories(honguo_ikernel PRIVATE "${app}" "${port}" "${sources}/idroid")
+target_include_directories(honguo_ikernel PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${app}" "${port}" "${sources}/idroid")
 set(exports "${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
 target_link_options(honguo_ikernel PRIVATE "-Wl,--version-script=${exports}" "-Wl,-z,defs")
 set_property(TARGET honguo_ikernel APPEND PROPERTY LINK_DEPENDS "${exports}")
@@ -46,7 +47,7 @@ if(ORCHARD_GPU)
     target_compile_definitions(orchard_graphics PRIVATE HONGUO_TEST_ROOT HONGUO_VGPU ORCHARD_PHONE)
     target_compile_options(orchard_graphics PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -fvisibility=hidden)
     target_link_options(orchard_graphics PRIVATE "-Wl,-z,defs")
-    target_include_directories(orchard_graphics PRIVATE "${port}" "${sources}/idroid/kernel" "${host}"
+    target_include_directories(orchard_graphics PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${port}" "${sources}/idroid/kernel" "${host}"
         "${gpu_dir}/include")
     target_link_libraries(orchard_graphics PRIVATE reims_vgpu libipc_capi.so libvulkan.so)
     honguo_link_sockets(orchard_graphics)

@@ -35,9 +35,9 @@ func orchardNeedsSetupRefresh(prefs map[string]any) bool {
 func orchardStamp(version string, helpers bool) string {
 	suffix := "+orchard-arm64e-1\n"
 	if orchardLean {
-		suffix = "+orchard-local-11\n"
+		suffix = "+orchard-local-19\n"
 		if orchardVideo {
-			suffix = "+orchard-local-11-video1\n"
+			suffix = "+orchard-local-19-video1\n"
 		}
 	}
 	if !helpers {
@@ -58,13 +58,26 @@ func orchardFilter(jobs map[string]any, protected, eager map[string]bool, progra
 		}
 		label, _ := job["Label"].(string)
 		switch label {
+		case "com.apple.aonsensed", "com.apple.bluetoothd", "com.apple.timed", "com.apple.WirelessRadioManager":
+			// Register their XPC interfaces immediately. Start the worker
+			// on a client request rather than unrelated hardware events.
+			delete(job, "LaunchEvents")
+			delete(job, "RunAtLoad")
+			delete(job, "KeepAlive")
+			continue
+		case "com.apple.filesystems.apfs_iosd":
+			// This volume is a directory tree. Keep the job but don't run
+			// periodic maintenance for an absent APFS block device.
+			delete(job, "LaunchEvents")
+			continue
 		case "com.apple.powerexceptionsd", "com.apple.PerfPowerServices",
-			"com.apple.WirelessRadioManager", "com.apple.aonsensed",
-			"com.apple.seld", "com.apple.bluetoothd":
+			"com.apple.seld":
 			delete(jobs, key)
 			omitted++
 			continue
 		}
+		// Keep the stock XPC servers used by Wi-Fi and the audio mixer.
+		// No Bluetooth host transport or device access is enabled.
 		// iDroid #43, #342. profiled -> tccd -> NanoRegistry must work
 		// during data migration, and the first widget build needs chronod.
 		if protected[label] || eager[label] ||
@@ -76,7 +89,15 @@ func orchardFilter(jobs map[string]any, protected, eager map[string]bool, progra
 		// pressure. IPA installs use iDroid's inbox, LS and installd. Keep
 		// those, StoreKit and the activation and device policy services.
 		switch label {
-		case "com.apple.appstored", "com.apple.appstorecomponentsd", "com.apple.amsaccountsd",
+		// The host Wi-Fi link also wakes Find My. The lean profile has no
+		// paired accessories, iCloud or location provider. These two clients
+		// retried every ten seconds while the desktop waited on system XPC.
+		case "com.apple.findmy.findmylocated", "com.apple.icloud.searchpartyd",
+			// The phone profile has no cloud migration, Siri asset feed or
+			// cross-application drag destination.
+			"com.apple.purplebuddy.budd", "com.apple.assetsubscriptiond", "com.apple.DragUI.druid",
+			"com.apple.mobilerepaird",
+			"com.apple.appstored", "com.apple.appstorecomponentsd", "com.apple.amsaccountsd",
 			"com.apple.itunesstored", "com.apple.jetpackassetd":
 			delete(jobs, key)
 			omitted++

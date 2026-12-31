@@ -4,6 +4,7 @@ import { SharePanel } from './SharePanel';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { deviceInfo, systemDateTime } from '@kit.BasicServicesKit';
 import batteryInfo from '@ohos.batteryInfo';
+import wifiManager from '@ohos.wifiManager';
 
 const runtimeKeys: string[] = ['runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree', 'dyld', 'launchd', 'linkdeps', 'chained', 'fixups', 'linkgraph', 'resolve', 'linkexports', 'linkscope', 'slidepages', 'slidechains', 'slideguard', 'slidelaunch', 'fiximage', 'fixcache', 'fixauth', 'dynamicguest', 'dynamiclibs', 'dynamicguard', 'dynamicbind', 'linkselect', 'dynamickernel', 'dynamicpid', 'bootstart', 'bootcompare', 'bootcpu', 'bootguard', 'bootipc', 'bootservices', 'bootrequest', 'boottest', 'bootcache', 'bootentry', 'bootheap', 'bootunload', 'bootretire', 'bootnoaccess', 'bootconfig', 'bootpost', 'bootvolumes', 'bootfile', 'bootpathguard', 'bootrebase', 'bootbind', 'bootappauth', 'bootsealed', 'bootpager', 'bootapis', 'bootsystem', 'bootstubs', 'bootkernel'];
 const labels: Map<string, string> = new Map<string, string>([
@@ -487,7 +488,33 @@ struct Index {
     return '等待导入镜像';
   }
 
+  private reportWifi(): void {
+    try {
+      const powered = wifiManager.isWifiActive();
+      const connected = powered && wifiManager.isConnected();
+      if (!connected) {
+        orchard.wifiStatus(powered ? 1 : 0, 0, 0, 0, 0, 0, 0);
+        return;
+      }
+      const link = wifiManager.getLinkedInfoSync();
+      let ip = 0;
+      let mask = 0;
+      let gateway = 0;
+      try {
+        const route = wifiManager.getIpInfo();
+        ip = route.ipAddress;
+        mask = route.netmask;
+        gateway = route.gateway;
+      } catch {}
+      const signal = link.rssi >= -127 && link.rssi < 0 ? link.rssi : 0;
+      orchard.wifiStatus(2, signal, Math.max(0, link.frequency), Math.max(0, link.linkSpeed), ip, mask, gateway);
+    } catch {
+      orchard.wifiStatus(-1, 0, 0, 0, 0, 0, 0);
+    }
+  }
+
   private reportPhoneStatus(): void {
+    this.reportWifi();
     let zone = '';
     try {
       zone = systemDateTime.getTimezoneSync();

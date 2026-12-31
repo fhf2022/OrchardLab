@@ -5,7 +5,10 @@
     "mainElement": "EntryAbility",
     "deviceTypes": ["phone"],
     "deliveryWithInstall": true,
-    "requestPermissions": [{ "name": "ohos.permission.INTERNET" }],
+    "requestPermissions": [
+      { "name": "ohos.permission.INTERNET" },
+      { "name": "ohos.permission.GET_WIFI_INFO" }
+    ],
     "installationFree": false,
     "pages": "$profile:main_pages",
     "abilities": [{

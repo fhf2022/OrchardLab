@@ -10,7 +10,7 @@ add_library(orchard SHARED host.cpp display.cpp native_session.cpp video_link.cp
 target_compile_definitions(orchard PRIVATE ORCHARD_PHONE HONGUO_TEST_ROOT)
 target_include_directories(orchard PRIVATE "${ROOT}/out/native-src/honguo/app/entry/src/main/cpp"
     "${ROOT}/out/native-src/honguo/app/ports/idroid")
-target_include_directories(orchard PRIVATE "${ROOT}/tests")
+target_include_directories(orchard PRIVATE "${ROOT}/tests" "${ROOT}/native")
 target_link_libraries(orchard PRIVATE libace_napi.z.so child_process hilog_ndk.z native_buffer native_window ohaudio
     native_media_core native_media_codecbase native_media_vdec)
 add_subdirectory("${ROOT}/vendor/idroid" kernel)
