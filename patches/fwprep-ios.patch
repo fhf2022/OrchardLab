@@ -116,7 +116,7 @@
  	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch && !vision {
 -		ownJobs(root, lds)
 +		if orchardLean {
-+			orchardLeanJobs(lds)
++			orchardLeanJobs(doc, lds)
 +		}
 +		ownJobs(root, lds)
  	}

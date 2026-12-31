@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import orchard from 'liborchard.so';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { SharePanel } from './SharePanel';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { deviceInfo, systemDateTime } from '@kit.BasicServicesKit';
 import batteryInfo from '@ohos.batteryInfo';
 import wifiManager from '@ohos.wifiManager';
+import radio from '@ohos.telephony.radio';
+import sim from '@ohos.telephony.sim';
 
 const runtimeKeys: string[] = ['runtime', 'cachemap', 'cacheindex', 'cacheguard', 'cachefree', 'dyld', 'launchd', 'linkdeps', 'chained', 'fixups', 'linkgraph', 'resolve', 'linkexports', 'linkscope', 'slidepages', 'slidechains', 'slideguard', 'slidelaunch', 'fiximage', 'fixcache', 'fixauth', 'dynamicguest', 'dynamiclibs', 'dynamicguard', 'dynamicbind', 'linkselect', 'dynamickernel', 'dynamicpid', 'bootstart', 'bootcompare', 'bootcpu', 'bootguard', 'bootipc', 'bootservices', 'bootrequest', 'boottest', 'bootcache', 'bootentry', 'bootheap', 'bootunload', 'bootretire', 'bootnoaccess', 'bootconfig', 'bootpost', 'bootvolumes', 'bootfile', 'bootpathguard', 'bootrebase', 'bootbind', 'bootappauth', 'bootsealed', 'bootpager', 'bootapis', 'bootsystem', 'bootstubs', 'bootkernel'];
 const labels: Map<string, string> = new Map<string, string>([
@@ -380,8 +383,9 @@ struct Index {
     }
     if (panel.panelWidth > 0 && panel.panelHeight > 0) this.panelSize = panel.panelWidth / panel.panelHeight;
     this.havePicture = panel.connected && panel.frames > 0;
-    this.waitingForDesktop = this.havePicture && panel.frames === 1;
-    this.canInstall = panel.connected && panel.frames > 1 && this.sessionNote === 'SpringBoard 启动完成';
+    this.waitingForDesktop = this.havePicture &&
+      (panel.firstScreenFrame === 0 || this.sessionNote === 'SpringBoard 重新启动中');
+    this.canInstall = this.havePicture && !this.waitingForDesktop && this.sessionNote === 'SpringBoard 启动完成';
     this.displayNote = panel.displayError ? '显示错误 ' + panel.displayError :
       this.havePicture ? `${panel.panelWidth} × ${panel.panelHeight}  ·  ${panel.frames} 帧` :
         panel.connected ? '显示通道已连接，等待首帧' : '等待显示服务';
@@ -493,7 +497,7 @@ struct Index {
       const powered = wifiManager.isWifiActive();
       const connected = powered && wifiManager.isConnected();
       if (!connected) {
-        orchard.wifiStatus(powered ? 1 : 0, 0, 0, 0, 0, 0, 0);
+        orchard.wifiStatus(powered ? 1 : 0, 0, 0, 0, 0, 0, 0, -1);
         return;
       }
       const link = wifiManager.getLinkedInfoSync();
@@ -507,14 +511,44 @@ struct Index {
         gateway = route.gateway;
       } catch {}
       const signal = link.rssi >= -127 && link.rssi < 0 ? link.rssi : 0;
-      orchard.wifiStatus(2, signal, Math.max(0, link.frequency), Math.max(0, link.linkSpeed), ip, mask, gateway);
+      let level: number = -1;
+      if (signal < 0) {
+        try {
+          level = wifiManager.getSignalLevel(signal, link.band);
+        } catch {}
+      }
+      orchard.wifiStatus(2, signal, Math.max(0, link.frequency), Math.max(0, link.linkSpeed), ip, mask, gateway, level);
     } catch {
-      orchard.wifiStatus(-1, 0, 0, 0, 0, 0, 0);
+      orchard.wifiStatus(-1, 0, 0, 0, 0, 0, 0, -1);
+    }
+  }
+
+  // The guest receives only a radio family and the measured bar count.
+  // Do not request phone numbers, carrier names or subscriber identifiers.
+  private signalForSlot(slot: number): number {
+    try {
+      if (!sim.isSimActiveSync(slot)) return 0;
+      const readings = radio.getSignalInformationSync(slot);
+      let best: number = 0;
+      for (const item of readings) {
+        if (item.signalType >= radio.NetworkType.NETWORK_TYPE_GSM &&
+            item.signalType <= radio.NetworkType.NETWORK_TYPE_NR && item.signalLevel > 0) {
+          best = Math.max(best, item.signalType * 8 + Math.min(4, item.signalLevel));
+        }
+      }
+      return best;
+    } catch {
+      return 0;
     }
   }
 
   private reportPhoneStatus(): void {
     this.reportWifi();
+    let slots: number = 0;
+    try {
+      slots = sim.getMaxSimCount();
+    } catch {}
+    orchard.radioStatus(slots > 0 ? this.signalForSlot(0) : 0, slots > 1 ? this.signalForSlot(1) : 0);
     let zone = '';
     try {
       zone = systemDateTime.getTimezoneSync();
@@ -539,6 +573,11 @@ struct Index {
 
   private async startSession(action: number, lean: boolean = false, graphics: boolean = false): Promise<void> {
     if (this.busy || this.computing || this.phoneAction || this.importing) return;
+    const started = systemDateTime.getUptime(systemDateTime.TimeType.ACTIVE, false);
+    let firstMs = -1;
+    let readyMs = -1;
+    let displayMs = -1;
+    let capturedAt = -1;
     this.channel = 0;
     this.contacts.clear();
     this.havePicture = false;
@@ -564,6 +603,33 @@ struct Index {
       if (action === 1) {
         if (this.seconds % 10 === 0) this.reportPhoneStatus();
         this.updatePanel();
+        // Sample on the device. HDC may disconnect while iOS keeps running.
+        // A notification and two frames still need a visual and input check.
+        if (this.sessionNote === 'SpringBoard 重新启动中') {
+          displayMs = -1;
+          readyMs = -1;
+          capturedAt = -1;
+        }
+        if (displayMs < 0) {
+          const ms = systemDateTime.getUptime(systemDateTime.TimeType.ACTIVE, false) - started;
+          if (firstMs < 0 && this.havePicture) firstMs = ms;
+          if (this.sessionNote !== 'SpringBoard 启动完成') {
+            readyMs = -1;
+          } else if (readyMs < 0) {
+            readyMs = ms;
+          }
+          if (this.canInstall && firstMs >= 0 && readyMs >= 0) {
+            displayMs = ms;
+            capturedAt = this.seconds;
+          }
+        }
+        // Under boot load hilog may drop the first sample. Repeat its
+        // original timestamps once during the 12 s verification window.
+        if (capturedAt >= 0 && (this.seconds === capturedAt || this.seconds === capturedAt + 8) && this.canInstall) {
+          hilog.info(0x3100, 'OrchardStartup',
+            'session=%{public}d firstMs=%{public}d readyMs=%{public}d displayMs=%{public}d',
+            this.sessionId, firstMs, readyMs, displayMs);
+        }
         this.observeIpa();
       }
     }, 1000);

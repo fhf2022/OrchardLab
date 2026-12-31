@@ -262,20 +262,34 @@ napi_value ipaStatus(napi_env env, napi_callback_info)
     return value;
 }
 
+napi_value radioStatus(napi_env env, napi_callback_info info)
+{
+    napi_value args[2]{}, result{};
+    size_t count = 2;
+    uint32_t first = 0, second = 0;
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 2 ||
+        napi_get_value_uint32(env, args[0], &first) != napi_ok ||
+        napi_get_value_uint32(env, args[1], &second) != napi_ok) return nullptr;
+    orchard::status::publishRadio(first, second);
+    napi_get_undefined(env, &result);
+    return result;
+}
+
 napi_value wifiStatus(napi_env env, napi_callback_info info)
 {
-    napi_value args[7]{}, result{};
-    size_t count = 7;
-    int32_t state = -1;
+    napi_value args[8]{}, result{};
+    size_t count = 8;
+    int32_t state = -1, level = -1;
     orchard::status::Wifi wifi;
     uint32_t* fields[] = {&wifi.frequency, &wifi.speed, &wifi.address, &wifi.mask, &wifi.gateway};
-    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 7 ||
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 8 ||
+        napi_get_value_int32(env, args[7], &level) != napi_ok ||
         napi_get_value_int32(env, args[0], &state) != napi_ok ||
         napi_get_value_int32(env, args[1], &wifi.rssi) != napi_ok) return nullptr;
     for (unsigned i = 0; i < 5; ++i)
         if (napi_get_value_uint32(env, args[i + 2], fields[i]) != napi_ok) return nullptr;
     wifi.state(state);
-    orchard::status::publishWifi(wifi);
+    orchard::status::publishWifi(wifi, level);
     napi_get_undefined(env, &result);
     return result;
 }
@@ -397,6 +411,7 @@ napi_value release(napi_env env, napi_callback_info info)
 napi_value init(napi_env env, napi_value exports)
 {
     napi_property_descriptor methods[] = {
+        {"radioStatus", nullptr, radioStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"wifiStatus", nullptr, wifiStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"phoneStatus", nullptr, phoneStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"panelState", nullptr, panelState, nullptr, nullptr, nullptr, napi_default, nullptr},

@@ -176,14 +176,16 @@ index 2b4b5ac..86997c9 100644
 +}
 +#endif
 diff --git a/app/entry/src/main/cpp/macos/panel.cpp b/app/entry/src/main/cpp/macos/panel.cpp
-index 2dd5cc2..551eb4b 100644
+index 2dd5cc2..ef6122b 100644
 --- a/app/entry/src/main/cpp/macos/panel.cpp
 +++ b/app/entry/src/main/cpp/macos/panel.cpp
-@@ -1,5 +1,11 @@
+@@ -1,5 +1,13 @@
  // SPDX-License-Identifier: GPL-3.0-or-later
  #include "panel.h"
 +#ifdef ORCHARD_PHONE
 +#include <hilog/log.h>
++#include <qos/qos.h>
++#include <pthread.h>
 +#include <algorithm>
 +#include <array>
 +#include <chrono>
@@ -191,7 +193,15 @@ index 2dd5cc2..551eb4b 100644
  #include "aqua.h"
  #include "audio_link.h"
  #include "disk_broker.h"
-@@ -37,16 +43,86 @@ struct Worker {
+@@ -24,6 +32,7 @@ std::atomic<uint32_t> presented{0};
+ std::atomic<uint32_t> panelSize{0};
+ uint32_t connection = 0;
+ std::atomic<uint32_t> firstVariedFrame{0};
++std::atomic<uint32_t> firstScreen{0};
+ std::atomic<bool> running{false};
+ std::mutex channel;
+ int socketFd = -1;
+@@ -37,16 +46,95 @@ struct Worker {
      // and notifications from the surface callback with channel.
      std::optional<PanelWake> wake;
      audio::Link sound;
@@ -227,13 +237,14 @@ index 2dd5cc2..551eb4b 100644
 +        OH_LOG_Print(LOG_APP, LOG_INFO, 0x3100, "OrchardPace",
 +            "windowUs=%{public}llu posts=%{public}u firstUs=%{public}d spanUs=%{public}llu "
 +            "p50Us=%{public}u p90Us=%{public}u peakUs=%{public}u presentUs=%{public}u "
-+            "shared=%{public}u convertUs=%{public}u relayUs=%{public}u writeKiB=%{public}u",
++            "shared=%{public}u convertUs=%{public}u relayUs=%{public}u writeKiB=%{public}u "
++            "touchUs=%{public}llu",
 +            (unsigned long long)duration, count, first ? int(first-start) : -1,
 +            (unsigned long long)(last-first), n ? gaps[(n-1)/2] : 0,
 +            n ? gaps[(9*n-1)/10] : 0, n ? gaps[n-1] : 0, count ? unsigned(totalCopy/count) : 0,
 +            sharedPosts, sharedPosts ? unsigned(totalConvert/sharedPosts) : 0,
 +            sharedPosts ? unsigned(totalTransfer/sharedPosts) : 0,
-+            count ? unsigned(writtenBytes/count/1024) : 0);
++            count ? unsigned(writtenBytes/count/1024) : 0, (unsigned long long)start);
 +        writtenBytes = 0;
 +        sharedPosts = totalConvert = totalTransfer = 0;
 +        start = first = last = totalCopy = count = 0;
@@ -272,13 +283,21 @@ index 2dd5cc2..551eb4b 100644
      Decoder decoder;
      Window window;
 +#ifdef ORCHARD_PHONE
++    // This worker only presents frames for the foreground guest. Leave
++    // existing thread policies intact and reset our own on disconnect.
++    QoS_Level level = QOS_DEFAULT;
++    const bool assigned = OH_QoS_GetThreadQoS(&level) != 0 &&
++                          OH_QoS_SetThreadQoS(QOS_USER_INTERACTIVE) == 0;
++    OH_LOG_Print(LOG_APP, LOG_INFO, 0x3100, "OrchardPanel",
++        "receiver qos=%{public}d requested=%{public}d",
++        OH_QoS_GetThreadQoS(&level) ? -1 : int(level), int(assigned));
 +    TouchSample pace;
 +    touchedAt.store(0, std::memory_order_relaxed);
 +#endif
      unsigned seen = 0;
  #ifdef HONGUO_TEST_ROOT
      uint32_t checked = 0;
-@@ -60,6 +136,9 @@ void receive(int fd, const PanelWake &wake)
+@@ -60,6 +148,9 @@ void receive(int fd, const PanelWake &wake)
          }
          const uint64_t id = surfaceId.load();
          if (id && decoder.dirty && decoder.frames) {
@@ -288,20 +307,26 @@ index 2dd5cc2..551eb4b 100644
              int rc = window.present(id, decoder);
              lastError.store(rc);
              if (!rc) {
-@@ -70,12 +149,27 @@ void receive(int fd, const PanelWake &wake)
+@@ -70,12 +161,33 @@ void receive(int fd, const PanelWake &wake)
                  }
  #endif
                  panelSize.store((decoder.frame.width << 16) | decoder.frame.height);
 +#ifdef ORCHARD_PHONE
++                if (!firstScreen.load() && decoder.hasScreenContent()) firstScreen.store(decoder.frames);
 +                pace.wait(0);
 +                pace.post(before, tickUs(), decoder.shared, window.writtenBytes);
 +                const auto prev = presented.load();
++                // A quiet home screen may take minutes to reach frame 120.
++                // If boot-time log lines were dropped, give the observer
++                // two more chances with real non-uniform submissions.
 +                if ((!prev || (prev == 1 && decoder.frames > 1) || prev / 120 != decoder.frames / 120 ||
++                    (prev < 12 && decoder.frames >= 12) || (prev < 30 && decoder.frames >= 30) ||
++                    (decoder.frames == firstScreen.load() && prev != decoder.frames) ||
 +                    (decoder.frames == firstVariedFrame.load() && prev != decoder.frames)))
 +                    OH_LOG_Print(LOG_APP, LOG_INFO, 0x3100, "OrchardPanel",
-+                        "guest width=%{public}u height=%{public}u frames=%{public}u varied=%{public}u shared=%{public}d",
++                        "guest width=%{public}u height=%{public}u frames=%{public}u varied=%{public}u shared=%{public}d content=%{public}u",
 +                        unsigned(decoder.frame.width), unsigned(decoder.frame.height),
-+                        unsigned(decoder.frames), firstVariedFrame.load(), decoder.shared ? 1 : 0);
++                        unsigned(decoder.frames), firstVariedFrame.load(), decoder.shared ? 1 : 0, firstScreen.load());
 +#endif
                  presented.store(decoder.frames);
                  decoder.dirty = false;
@@ -317,7 +342,39 @@ index 2dd5cc2..551eb4b 100644
          if (!running.load() || event == PanelWake::Event::Closed) break;
          if (event != PanelWake::Event::Input) continue;
          const int rc = readPanel(fd, decoder);
-@@ -138,7 +232,9 @@ void start(const std::string &home)
+@@ -84,10 +196,16 @@ void receive(int fd, const PanelWake &wake)
+             break;
+         }
+     }
++#ifdef ORCHARD_PHONE
++    if (assigned) (void)OH_QoS_ResetThreadQoS();
++#endif
+ }
+ 
+ void listenPanel(std::string path, const PanelWake &wake)
+ {
++#ifdef ORCHARD_PHONE
++    pthread_setname_np(pthread_self(), "orchard-panel");
++#endif
+     while (running.load()) {
+         int fd = connectPanel(path);
+         if (fd >= 0) {
+@@ -100,6 +218,7 @@ void listenPanel(std::string path, const PanelWake &wake)
+                 panelSize.store(0);
+                 presented.store(0);
+                 firstVariedFrame.store(0);
++                firstScreen.store(0);
+                 lastError.store(0);
+             }
+             receive(fd, wake);
+@@ -132,13 +251,16 @@ void start(const std::string &home)
+     lastError.store(0);
+     presented.store(0);
+     firstVariedFrame.store(0);
++    firstScreen.store(0);
+     std::lock_guard guard(channel);
+     aquaPath = home + "/root/Users/darwin/Library/.idroid-input";
+     worker.wake.emplace();
      running.store(true);
      worker.thread = std::thread(listenPanel, home + "/panel.sock", std::cref(*worker.wake));
      worker.sound.start(home);
@@ -327,7 +384,7 @@ index 2dd5cc2..551eb4b 100644
  }
  
  void stop()
-@@ -147,12 +243,16 @@ void stop()
+@@ -147,12 +269,18 @@ void stop()
      if (!worker.thread.joinable()) return;
      worker.wake->notify();
      worker.sound.stop();
@@ -340,11 +397,21 @@ index 2dd5cc2..551eb4b 100644
  }
  
 +uint32_t frameCount() { return presented.load(); }
++uint32_t firstScreenFrame() { return firstScreen.load(); }
++void forgetScreen() { firstScreen.store(0); }
 +
  void status(napi_env env, napi_value target)
  {
      std::lock_guard guard(channel);
-@@ -244,6 +344,13 @@ napi_value event(napi_env env, napi_callback_info info)
+@@ -167,6 +295,7 @@ void status(napi_env env, napi_value target)
+     napi_set_named_property(env, target, "panelHeight", result(env, dimensions & 65535));
+     napi_set_named_property(env, target, "panelConnection", result(env, static_cast<int32_t>(connection)));
+     napi_set_named_property(env, target, "firstVariedFrame", varied);
++    napi_set_named_property(env, target, "firstScreenFrame", result(env, firstScreenFrame()));
+     napi_set_named_property(env, target, "displayError", result(env, lastError.load()));
+ }
+ 
+@@ -244,6 +373,13 @@ napi_value event(napi_env env, napi_callback_info info)
          shutdown(socketFd, SHUT_RDWR);
          return result(env, -EPIPE);
      }
@@ -359,10 +426,10 @@ index 2dd5cc2..551eb4b 100644
      return result(env, 0);
  }
 diff --git a/app/entry/src/main/cpp/macos/panel.h b/app/entry/src/main/cpp/macos/panel.h
-index 0e3e77d..cec636e 100644
+index 0e3e77d..a594915 100644
 --- a/app/entry/src/main/cpp/macos/panel.h
 +++ b/app/entry/src/main/cpp/macos/panel.h
-@@ -3,10 +3,12 @@
+@@ -3,10 +3,14 @@
  
  #include <napi/native_api.h>
  #include <string>
@@ -372,6 +439,8 @@ index 0e3e77d..cec636e 100644
  void start(const std::string &home);
  void stop();
 +uint32_t frameCount();
++uint32_t firstScreenFrame();
++void forgetScreen();
  void status(napi_env env, napi_value target);
  napi_value foreground(napi_env env, napi_callback_info info);
  napi_value surface(napi_env env, napi_callback_info info);
@@ -397,7 +466,7 @@ index 484f34c..33f9641 100644
          rc = OH_NativeBuffer_Unmap(native);
          return dst ? rc : -EFAULT;
 diff --git a/app/entry/src/main/cpp/macos/panel_wire.h b/app/entry/src/main/cpp/macos/panel_wire.h
-index f588bd6..3e2dcb0 100644
+index f588bd6..448472e 100644
 --- a/app/entry/src/main/cpp/macos/panel_wire.h
 +++ b/app/entry/src/main/cpp/macos/panel_wire.h
 @@ -4,6 +4,9 @@
@@ -435,7 +504,7 @@ index f588bd6..3e2dcb0 100644
      bool dirty = false;
      bool power = true;
      uint32_t frames = 0;
-@@ -202,9 +223,9 @@ public:
+@@ -202,13 +223,40 @@ public:
      // initial frame or an alpha-only change is not a visible desktop.
      bool hasColorVariation() const
      {
@@ -448,7 +517,38 @@ index f588bd6..3e2dcb0 100644
              if (p[i] != p[0] || p[i + 1] != p[1] || p[i + 2] != p[2]) return true;
          return false;
      }
-@@ -217,10 +238,10 @@ public:
+ 
++#ifdef ORCHARD_PHONE
++    // Do not mistake the boot logo, black transition or centred progress
++    // indicator for a populated screen. Check a small grid outside the
++    // centre and status bar. This is a display milestone, not a UI test.
++    bool hasScreenContent() const
++    {
++        const size_t w = frame.width, h = frame.height;
++        if (!power || !frames || w < 16 || h < 24 || w > imageSize() / 4 / h) return false;
++        const auto *p = imageData();
++        unsigned different = 0;
++        for (unsigned y = 1; y < 23; ++y) {
++            if (y >= 9 && y < 15) continue;
++            for (unsigned x = 0; x < 16; ++x) {
++                const auto *pixel = p + 4 * (((2 * y + 1) * h / 48) * w + (2 * x + 1) * w / 32);
++                for (int c = 0; c < 3; ++c) {
++                    const int delta = int(pixel[c]) - int(p[c]);
++                    if (delta > 24 || delta < -24) {
++                        if (++different >= 12) return true;
++                        break;
++                    }
++                }
++            }
++        }
++        return false;
++    }
++#endif
++
+     // A native buffer can skip several changes. Restore modified rows and
+     // the old cursor from the last complete image. The window is write-only.
+     size_t copy(uint8_t *dst, size_t stride, Stamp previous = {}, Stamp *written = nullptr) const
+@@ -217,10 +265,10 @@ public:
          size_t bytes = 0;
          if (!previous.revision || previous.revision < fullRevision || previous.revision > revision) {
              if (power && row == stride) {
@@ -461,7 +561,7 @@ index f588bd6..3e2dcb0 100644
                      else std::fill_n(reinterpret_cast<uint32_t *>(dst + y * stride), frame.width, 0xff000000u);
                  }
              }
-@@ -229,7 +250,7 @@ public:
+@@ -229,7 +277,7 @@ public:
              if (previous.revision != revision) {
                  for (uint32_t y = 0; y < frame.height; ++y) {
                      if (changedAt[y] <= previous.revision) continue;
@@ -470,7 +570,7 @@ index f588bd6..3e2dcb0 100644
                      bytes += row;
                  }
              }
-@@ -239,7 +260,7 @@ public:
+@@ -239,7 +287,7 @@ public:
                  const size_t span = (previous.right - previous.left) * 4;
                  for (uint32_t y = previous.top; y < previous.bottom; ++y) {
                      if (changedAt[y] > previous.revision) continue;
@@ -479,7 +579,7 @@ index f588bd6..3e2dcb0 100644
                      bytes += span;
                  }
              }
-@@ -261,7 +282,7 @@ public:
+@@ -261,7 +309,7 @@ public:
              for (int x = x0; x < x1; ++x) {
                  const auto sx = uint64_t(x - left) * cursor.width / w;
                  const auto *s = cursor.pixels.data() + 4 * (sy * cursor.width + sx);
@@ -488,7 +588,7 @@ index f588bd6..3e2dcb0 100644
                  auto *d = dst + y * stride + 4 * x;
                  for (int i = 0; i < 3; ++i) d[i] = (int(s[i]) * s[3] + int(base[i]) * (255 - s[3]) + 127) / 255;
                  d[3] = 255;
-@@ -286,6 +307,31 @@ private:
+@@ -286,6 +334,31 @@ private:
      bool begin()
      {
          const auto [type, a, b, c] = header;
@@ -520,7 +620,7 @@ index f588bd6..3e2dcb0 100644
          if (type == tag("IDFB") || type == tag("IDCB")) {
              if (!validFrame(a, b) || (type == tag("IDCB") && (a > 1024 || b > 1024))) return false;
              remaining = a * b * 4;
-@@ -334,6 +380,10 @@ private:
+@@ -334,6 +407,10 @@ private:
              bitmap.height = header[2];
              bitmap.pixels.swap(payload());
              if (picture) {
@@ -532,7 +632,7 @@ index f588bd6..3e2dcb0 100644
                  changedAt.resize(frame.height);
                  ++frames;
 diff --git a/app/entry/src/main/cpp/macos/session.h b/app/entry/src/main/cpp/macos/session.h
-index 1a5b744..581f8f1 100644
+index 1a5b744..64193bd 100644
 --- a/app/entry/src/main/cpp/macos/session.h
 +++ b/app/entry/src/main/cpp/macos/session.h
 @@ -1,6 +1,7 @@
@@ -572,17 +672,18 @@ index 1a5b744..581f8f1 100644
  };
  
  struct GraphicsRequest {
-@@ -54,6 +59,8 @@ struct Report {
+@@ -54,6 +59,9 @@ struct Report {
      int32_t exitCode = -1;
      int32_t signal = 0;
      int32_t pid = -1;
 +    uint32_t phonePrograms = 0;
 +    uint32_t phoneAppFault = 0;
++    int32_t phoneShellPid = 0;
      uint64_t peakRssKiB = 0;
      uint64_t bytes = 0;
      uint64_t files = 0;
 diff --git a/app/entry/src/main/cpp/macos/supervisor.cpp b/app/entry/src/main/cpp/macos/supervisor.cpp
-index a26e539..a81e6f4 100644
+index a26e539..3e9a9b5 100644
 --- a/app/entry/src/main/cpp/macos/supervisor.cpp
 +++ b/app/entry/src/main/cpp/macos/supervisor.cpp
 @@ -119,6 +119,47 @@ int arguments(const Request &request, const char *dir, Scratch &scratch, std::ve
@@ -603,8 +704,8 @@ index a26e539..a81e6f4 100644
 +                "--panel-socket", home + "/panel.sock", "--audio-socket", home + "/audio.sock",
 +                "--touch-rotate", "0",
 +                "--phone-display", "780x1688@2",
-+                "--log", installed ? "frames,waits" : "load,missing",
-+                "--only", "SpringBoard,backboardd,mobileactivationd"};
++                "--log", installed ? "frames" : "load,missing",
++                "--only", "SpringBoard"};
 +        if (installed && request.phoneWifi == 1)
 +            args.insert(args.end(), {"--wifi-socket", home + "/wifi.sock"});
 +        if (installed && request.phoneBattery == 1)
@@ -678,7 +779,18 @@ index a26e539..a81e6f4 100644
      const pid_t owner = getpid();
      const pid_t pid = fork();
      if (pid < 0) return errno;
-@@ -347,6 +400,8 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
+@@ -331,7 +384,9 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
+         if (getppid() != owner) _exit(125);
+         textCache.child();
+         closeInherited();
+-        if (request.mode == Mode::Desktop || request.mode == Mode::Shell) {
++        // iOS uses the same in-process exec and libc fork callbacks as the
++        // desktop. Reserve only slots the native runtime actually touches.
++        if (request.mode == Mode::Desktop || request.mode == Mode::Shell || request.mode == Mode::IOS) {
+             if (int error = runtime_fd::probeCallbacks()) {
+                 dprintf(2, "native descriptor setup failed (%d)\n", error);
+                 _exit(125);
+@@ -347,6 +402,8 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
      output.closeWriter();
      log.closeWriter();
  #ifdef HONGUO_TEST_ROOT
@@ -687,22 +799,23 @@ index a26e539..a81e6f4 100644
      if (request.mode == Mode::Metal) log.diagnostics.beginTrace(std::string(dir) + "/honguo-metal.log");
  #endif
      report.pid = pid;
-@@ -378,7 +433,13 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
+@@ -378,7 +435,14 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
          if (events[0].revents) {
  #ifdef HONGUO_TEST_ROOT
              LimitsUpdate change;
 -            if (request.mode == Mode::Desktop && events[0].revents == POLLIN &&
-+            PhoneWork work{};
++            PhoneControl control{};
 +            if (request.mode == Mode::IOS && request.leanServices && cache_text::history &&
 +                events[0].revents == POLLIN &&
-+                recv(fd, &work, sizeof work, MSG_TRUNC | MSG_DONTWAIT) == sizeof work &&
-+                validPhoneWork(work)) {
-+                cache_text::history->phoneWork.store(work, std::memory_order_relaxed);
++                recv(fd, &control, sizeof control, MSG_TRUNC | MSG_DONTWAIT) == sizeof control &&
++                control.valid()) {
++                cache_text::history->phoneWork.store(control.work, std::memory_order_relaxed);
++                cache_text::history->phoneStatus.store(control.status(), std::memory_order_relaxed);
 +            } else if (request.mode == Mode::Desktop && events[0].revents == POLLIN &&
                  recv(fd, &change, sizeof change, MSG_TRUNC | MSG_DONTWAIT) == sizeof change &&
                  change.revision > 0 && change.limits.valid()) {
                  monitor.limits = change.limits;
-@@ -391,35 +452,75 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
+@@ -391,35 +455,77 @@ int run(int fd, const Request &request, const char *dir, Entry entry, Report &re
                  error = ECANCELED;
              }
          }
@@ -717,7 +830,9 @@ index a26e539..a81e6f4 100644
 -        if (request.mode == Mode::Desktop && Clock::now() >= nextReport) {
 +        if ((request.mode == Mode::Desktop || request.mode == Mode::IOS) && Clock::now() >= nextReport) {
 +            if (request.mode == Mode::IOS && cache_text::history) {
-+                report.phonePrograms = cache_text::history->phonePrograms.load(std::memory_order_acquire);
++                report.phoneShellPid = cache_text::history->phoneShellPid.load(std::memory_order_acquire);
++                report.phonePrograms = livePrograms(
++                    cache_text::history->phonePrograms.load(std::memory_order_acquire), report.phoneShellPid);
 +                if (report.phonePrograms & phoneShellRestarted) {
 +                    const auto previous = cache_text::history->previousHomeInode.load(std::memory_order_acquire);
 +                    struct stat st{};
@@ -783,7 +898,7 @@ index a26e539..a81e6f4 100644
          // normally after sending this report, including after a crash.
          char line[224];
 diff --git a/app/ports/idroid/ohos/cache_history.h b/app/ports/idroid/ohos/cache_history.h
-index 6ab1eb0..468c7a6 100644
+index 6ab1eb0..eac5ea6 100644
 --- a/app/ports/idroid/ohos/cache_history.h
 +++ b/app/ports/idroid/ohos/cache_history.h
 @@ -2,6 +2,7 @@
@@ -794,18 +909,23 @@ index 6ab1eb0..468c7a6 100644
  #include <atomic>
  #include <cstdint>
  #include <new>
-@@ -31,6 +32,15 @@ struct History {
+@@ -31,6 +32,20 @@ struct History {
      // not a kernel memory charge. Count moves separately from new copies.
      std::atomic<unsigned> warmWindows{}, packed{}, activated{};
      bool observe = false;
 +    // Monotonic milestones for this boot only. A process entering a
 +    // program does not imply that it stayed up or produced a frame.
 +    std::atomic<uint32_t> phonePrograms{0};
++    // Signed guest PID. Negative once its own parent confirms the exit.
++    std::atomic<int32_t> phoneShellPid{0};
 +    std::atomic<uint64_t> previousHomeInode{0};
 +    // Most recent application fault, scoped to this boot (guest PID and signal).
 +    std::atomic<uint32_t> phoneAppFault{0};
 +    bool phoneLean = false;
 +    std::atomic<PhoneWork> phoneWork{PhoneWork::Idle};
++    std::atomic<int> phoneStatus{-1};
++    std::atomic<uint64_t> phoneSearchInputUs{0}, phoneSearchDirectUs{0};
++    std::atomic<bool> phoneSearchDeferred{false};
 +    std::atomic<unsigned> phoneTablesKiB{0}, phoneDeferred{0};
  
      void touch(size_t index)

@@ -9,6 +9,8 @@
 #include <thread>
 #endif
 #include "phone_work.h"
+#include "phone_arena.h"
+#include "ohos/mach_queue.h"
 #include "phone_frames.h"
 #include "panel_wire.h"
 #include "ohos/panel_scan.h"
@@ -31,12 +33,147 @@ static bool record(Decoder &decoder, uint32_t type, uint32_t w, uint32_t h)
     return true;
 }
 
+static void arenaChecks()
+{
+    namespace arena = orchard::arena;
+    struct Block { uint64_t size; Block *next; };
+    struct alignas(128) Slot { Block block; uint8_t payload[112]; };
+    Slot slots[5]{};
+    auto *a = &slots[1].block;
+    auto *b = &slots[2].block;
+    const auto base = reinterpret_cast<uintptr_t>(slots);
+    bool punched, detached;
+    Block *head = nullptr;
+    auto take = [&] {
+        return arena::take(head, base, sizeof(Slot), sizeof slots, sizeof(Slot), punched, detached);
+    };
+    auto put = [&](Block *p, bool holes = false) {
+        return arena::release(head, p, sizeof(Slot), holes);
+    };
+    a->size = b->size = 128;
+    assert(!take() && !detached);
+    assert(put(a) && put(b) && !put(a));
+    assert(take() == b && !detached && !punched && !b->next && b->size == 128);
+    assert(take() == a && !head && !detached && !punched && a->size == 128);
+
+    // PLR-AL30: an IPC port tag was interpreted as a spare pointer.
+    constexpr auto tag = honguo::mach::queueKey(3326, 1);
+    static_assert(tag == 0x1000019fdULL);
+    auto *marker = reinterpret_cast<Block *>(tag);
+    head = marker;
+    assert(!take() && detached && !head);
+    a->next = marker;
+    head = a;
+    assert(!take() && detached && !head && a->next == marker);
+    assert(put(b));
+    b->next = marker;
+    assert(!take() && detached && !head);
+    // A stale head may be aligned and point into a live allocation.
+    a->next = nullptr;
+    head = a;
+    assert(!take() && detached && !head && a->size == 128);
+    head = &slots[0].block;
+    assert(!take() && detached && !head);
+    head = reinterpret_cast<Block *>(base + sizeof slots - 32);
+    assert(!take() && detached && !head);
+    head = reinterpret_cast<Block *>(base + 129);
+    assert(!take() && detached && !head);
+
+    // A cycle must never hand a live block to a second caller.
+    b->size = 128;
+    assert(put(b) && put(a));
+    b->next = a;
+    assert(take() == a && take() == b && !take() && detached && !head);
+    assert(put(a));
+    a->next = a;
+    assert(!take() && detached && !head);
+    // Cross-class links and the punched-page flag.
+    b->size = 256 | arena::freeBit;
+    head = b;
+    assert(!take() && detached && !head);
+    struct alignas(64) Pool { uint8_t reserved[64]; Block value; uint8_t data[65536]; };
+    auto large = std::make_unique<Pool>();
+    large->value.size = 65536;
+    assert(arena::release(head, &large->value, 65536, true));
+    assert(arena::take(head, reinterpret_cast<uintptr_t>(large.get()), 64, sizeof(Pool),
+                       65536, punched, detached) == &large->value);
+    assert(punched && !detached && !head && large->value.size == 65536);
+    puts("Shared arena ownership, invalid links, duplicate free and punched pages passed");
+}
+
 static void startupChecks()
 {
     using namespace honguo;
+    constexpr auto search = "/Applications/Spotlight.app/Spotlight";
+    assert(deferSearchPreview(search, PhoneWork::OpeningHome, false));
+    assert(deferSearchPreview(search, PhoneWork::FirstInteraction, false));
+    assert(!deferSearchPreview(search, PhoneWork::FirstInteraction, true));
+    assert(!deferSearchPreview(search, PhoneWork::OpeningHome, true));
+    assert(!deferSearchPreview(search, PhoneWork::Installing, false));
+    assert(deferSearchPreview(search, PhoneWork::Idle, false));
+    assert(!deferSearchPreview(search, PhoneWork::Idle, true));
+    static_assert(!recentSearchInput(0, 15) && !recentSearchInput(200, 199));
+    static_assert(recentSearchInput(200, 200) && recentSearchInput(200, 5'000'199));
+    static_assert(!recentSearchInput(200, 5'000'200));
+    // The old session-wide latch let idle Spotlight restart long after
+    // opening a menu, Control Center or Preferences. Replay those paths.
+    PhoneGesture finger;
+    assert(!finger.canSearch(0, .61f, .24f) && !finger.canSearch(2, .61f, .24f));
+    assert(!finger.canSearch(0, .90f, .01f) && !finger.canSearch(1, .89f, .34f));
+    assert(!finger.canSearch(2, .88f, .67f) && !finger.down);
+    assert(!finger.canSearch(0, .61f, .465f) && !finger.canSearch(2, .61f, .465f));
+    assert(!finger.canSearch(0, .50f, .99f) && !finger.canSearch(1, .51f, .88f));
+    assert(!finger.canSearch(2, .50f, .53f) && !finger.down);
+    assert(!finger.canSearch(0, .50f, .62f) && !finger.canSearch(2, .50f, .32f));
+    assert(!finger.canSearch(0, .10f, .82f) && !finger.canSearch(2, .10f, .82f));
+    assert(!finger.canSearch(0, .92f, .77f));
+    assert(!finger.canSearch(1, .51f, .76f));
+    assert(!finger.canSearch(2, .07f, .78f));
+    assert(!finger.down);
+    assert(!finger.canSearch(0, .08f, .77f));
+    assert(!finger.canSearch(2, .92f, .75f));
+    assert(!finger.canSearch(0, .50f, .84f));
+    assert(finger.canSearch(2, .51f, .84f) && !finger.down);
+    assert(!finger.canSearch(0, .50f, .24f));
+    assert(finger.canSearch(1, .51f, .28f));
+    assert(!finger.canSearch(0, .50f, .24f));
+    assert(!finger.canSearch(3, .50f, .24f) && !finger.down);
+    assert(!finger.canSearch(1, .50f, .44f));
+    assert(!finger.canSearch(0, .5f, .6f));
+    assert(finger.canSearch(2, .5f, .7f));
+    assert(!deferSearchPreview("/Applications/Test.app/Spotlight", PhoneWork::OpeningHome, false));
     assert(!validPhoneWork(PhoneWork(0)) && !validPhoneWork(PhoneWork(255)));
+    static_assert(phoneSignal(true, -56, 4) == 227 && phoneSignal(true, -75, 2) == 302);
+    static_assert(phoneSignal(false, -56, 4) == 0 && phoneSignal(true, 0, 4) == 0);
+    static_assert(phoneSignal(true, -56, -1) == 0 && phoneSignal(true, -128, 0) == 0);
+    PhoneControl next{};
+    assert(next.valid());
+    for (int dbm = -127; dbm < 0; ++dbm) for (int level = 0; level <= 4; ++level) {
+        next.wifi = phoneSignal(true, dbm, level);
+        assert(next.valid() && next.wifi >> 2 == -dbm && (next.wifi & 3));
+    }
+    static_assert(!phoneCell(0) && !phoneCell(7) && !phoneCell(63));
+    static_assert(phoneCell(5 * 8 + 4) == 6 * 8 + 4);
+    static_assert(phoneCell(6 * 8 + 3) == 10 * 8 + 3);
+    next.primary = phoneCell(6 * 8 + 3);
+    next.secondary = phoneCell(3 * 8 + 1);
+    assert(next.valid() && (next.status() & 511) == next.wifi);
+    assert(((next.status() >> 9) & 127) == next.primary && (next.status() >> 16) == next.secondary);
+    next.secondary = 255;
+    assert(!next.valid());
+    next.secondary = 0;
+    next.wifi = 512;
+    assert(!next.valid());
+    next.wifi = -2;
+    assert(!next.valid());
     constexpr unsigned initial = 1 | phoneShellEntered | 16;
     constexpr unsigned restarted = initial | phoneShellRestarted;
+    assert(livePrograms(initial, 27) == initial);
+    assert(livePrograms(initial, -27) == (restarted & ~phoneShellEntered));
+    assert(!(livePrograms(initial, 0) & phoneShellEntered));
+    assert(!shellChanged(0, 27) && !shellChanged(27, 27) && !shellChanged(27, 0));
+    assert(shellChanged(27, -27) && shellChanged(-27, 116) && shellChanged(27, 116));
+    assert(shellChanged(0, -27) && !shellChanged(-27, -27));
     assert(reportedPrograms(initial, 0, 42) == initial);
     assert(reportedPrograms(restarted, 42, 42) == (restarted & ~phoneShellEntered));
     assert(!(reportedPrograms(restarted, 42, 0) & phoneShellEntered));
@@ -56,25 +193,68 @@ static void startupChecks()
     later.arm(101, 0, true);
     assert(later.claim(101, 38000000) == 1 && !later.claim(101, 40000000));
     assert(!later.claim(102, 80000000) && !later.claim(101, 80000001));
+    Decoder screen;
+    screen.frames = 2;
+    screen.frame.width = 80;
+    screen.frame.height = 120;
+    screen.frame.pixels.resize(80 * 120 * 4);
+    for (unsigned offset = 3; offset < screen.imageSize(); offset += 4) screen.frame.pixels[offset] = 255;
+    assert(!screen.hasScreenContent());
+    for (unsigned y = 48; y < 72; ++y)
+        for (unsigned x = 30; x < 50; ++x)
+            screen.frame.pixels[4 * (y * 80 + x)] = 255;
+    assert(screen.hasColorVariation() && !screen.hasScreenContent());
+    for (unsigned i = 0; i < 80 * 120; ++i) screen.frame.pixels[4 * i + 1] = i % 80;
+    assert(screen.hasScreenContent());
+    screen.power = false;
+    assert(!screen.hasScreenContent());
+    screen.power = true;
+    screen.frame.pixels.resize(80 * 4);
+    assert(!screen.hasScreenContent());
+    PhoneStartup poster;
+    assert(validPhoneWork(PhoneWork::LoadingPoster));
+    assert(poster.sample(21000, false, false, phoneShellEntered) == PhoneWork::Starting);
+    assert(poster.sample(26270, false, false, phonePosterEntered | phoneShellEntered) == PhoneWork::LoadingPoster);
+    assert(poster.sample(52510, true, false, phonePosterEntered) == PhoneWork::OpeningHome);
+    assert(validPhoneWork(PhoneWork::FirstInteraction));
+    assert(poster.sample(57680, false, true, phonePosterEntered) == PhoneWork::FirstInteraction);
+    assert(poster.sample(77679, false, true) == PhoneWork::FirstInteraction);
+    assert(poster.sample(77680, true, true) == PhoneWork::Idle && poster.finished);
+    assert(PhoneStartup{}.sample(90000, false, false, phonePosterEntered) == PhoneWork::Idle);
     PhoneStartup first;
-    assert(first.sample(1, false, 0) == PhoneWork::Starting);
-    assert(first.sample(89999, false, 1) == PhoneWork::Starting);
-    assert(first.sample(90000, false, 1) == PhoneWork::Idle);
-    assert(first.sample(130000, true, 1) == PhoneWork::OpeningHome);
-    assert(first.sample(209999, false, 1) == PhoneWork::OpeningHome);
-    assert(first.sample(210000, true, 1) == PhoneWork::Idle);
-    assert(first.sample(210001, true, 1) == PhoneWork::Idle && first.finished);
+    assert(first.sample(1, false, false) == PhoneWork::Starting);
+    assert(first.sample(89999, false, false) == PhoneWork::Starting);
+    assert(first.sample(90000, false, false) == PhoneWork::Idle);
+    assert(first.sample(130000, true, false) == PhoneWork::OpeningHome);
+    assert(first.sample(209999, false, false) == PhoneWork::OpeningHome);
+    assert(first.sample(210000, true, false) == PhoneWork::Idle);
+    assert(first.sample(210001, true, false) == PhoneWork::Idle && first.finished);
+    first.restart(350000);
+    assert(!first.finished && first.readyAt == -1 && first.paintedAt == -1);
+    assert(first.sample(350010, false, false, phonePosterEntered) == PhoneWork::LoadingPoster);
+    assert(first.sample(381000, true, false) == PhoneWork::OpeningHome);
+    assert(first.sample(392000, true, true) == PhoneWork::FirstInteraction);
+    assert(first.sample(412000, true, true) == PhoneWork::Idle);
+    first.restart(412010);
+    assert(first.sample(412020, false, false) == PhoneWork::Starting);
+    assert(first.sample(622010, false, false) == PhoneWork::Idle && first.finished);
+    first.restart(700000);
+    assert(first.sample(600000, false, false) == PhoneWork::Idle);
+    PhoneStartup duringBoot;
+    duringBoot.restart(86800);
+    assert(duringBoot.sample(91500, false, false, phonePosterEntered) == PhoneWork::LoadingPoster);
+    assert(duringBoot.sample(176800, false, false) == PhoneWork::Idle);
     PhoneStartup stalled;
-    assert(stalled.sample(50000, true, 1) == PhoneWork::OpeningHome);
-    assert(stalled.sample(149999, true, 1) == PhoneWork::OpeningHome);
-    assert(stalled.sample(150000, true, 1) == PhoneWork::Idle && stalled.finished);
+    assert(stalled.sample(50000, true, false) == PhoneWork::OpeningHome);
+    assert(stalled.sample(149999, true, false) == PhoneWork::OpeningHome);
+    assert(stalled.sample(150000, true, false) == PhoneWork::Idle && stalled.finished);
     PhoneStartup fast;
-    assert(fast.sample(7010, true, 1) == PhoneWork::OpeningHome);
-    assert(fast.sample(9100, false, 2) == PhoneWork::Idle);
-    assert(fast.sample(9110, true, 0) == PhoneWork::Idle && fast.finished);
+    assert(fast.sample(7010, true, false) == PhoneWork::OpeningHome);
+    assert(fast.sample(9100, false, true) == PhoneWork::FirstInteraction);
+    assert(fast.sample(29100, true, false) == PhoneWork::Idle && fast.finished);
     PhoneStartup late;
-    assert(late.sample(209000, true, 1) == PhoneWork::OpeningHome);
-    assert(late.sample(210000, true, 1) == PhoneWork::Idle && late.finished);
+    assert(late.sample(209000, true, false) == PhoneWork::OpeningHome);
+    assert(late.sample(210000, true, false) == PhoneWork::Idle && late.finished);
     const std::string evidence =
         "ikernel: abort_with_payload (pid 1 /sbin/launchd) namespace 7 code 0x1: "
         "assertion failed: 24B156: launchd + 257104 [B6C82430-974D-3E03-AE51-F9AFD8EEC778]: 0x0\n"
@@ -140,6 +320,7 @@ static void stressChecks()
 
 int main()
 {
+    arenaChecks();
     startupChecks();
     stressChecks();
     auto pool = std::make_unique<Pool>();
@@ -152,11 +333,16 @@ int main()
     assert(!record(decoder, notice, width + 1, height));
     decoder = {};
     {
+        assert(scanLimit(0) == 60 && scanLimit(24) == 60 && scanLimit(60) == 60);
+        assert(scanLimit(90) == 90 && scanLimit(120) == 120);
+        assert(scanLimit(144) == 120 && scanLimit(241) == 60);
+        pool->state.scanLimit = 120;
         Publisher untrusted;
         untrusted.attach(321);
-        assert(!untrusted.next());
+        assert(!untrusted.next() && untrusted.limit() == 60);
         Publisher sender;
         sender.attach(123);
+        assert(sender.limit() == 120);
         Publisher duplicate;
         duplicate.attach(123);
         assert(!duplicate.next());

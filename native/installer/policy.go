@@ -35,15 +35,73 @@ func orchardNeedsSetupRefresh(prefs map[string]any) bool {
 func orchardStamp(version string, helpers bool) string {
 	suffix := "+orchard-arm64e-1\n"
 	if orchardLean {
-		suffix = "+orchard-local-19\n"
+		suffix = "+orchard-local-29\n"
 		if orchardVideo {
-			suffix = "+orchard-local-19-video1\n"
+			suffix = "+orchard-local-29-video1\n"
 		}
 	}
 	if !helpers {
 		suffix = "+core" + suffix
 	}
 	return strings.TrimSuffix(version, "\n") + suffix
+}
+
+// PowerLog's client is a framework service, not a LaunchDaemon. Its
+// registration is synchronous in both SpringBoard and backboardd. When
+// the host reclaims it the compositor can wait on a retry for seconds.
+// This edits only the derived launch cache for the lean session. Match
+// the exact 24B156 framework, executable and identifier and leave the
+// system directory and any other XPC bundles intact.
+func trimPowerLogClient(doc map[string]any) bool {
+	const framework = "/System/Library/PrivateFrameworks/PowerLog.framework/PowerLog"
+	const client = "PerfPowerTelemetryClientRegistrationService"
+	tree, _ := doc["SystemLibraryTreeState"].(map[string]any)
+	power, _ := tree[framework].(map[string]any)
+	bundles, _ := power["_serviceBundles"].([]any)
+	for idx, raw := range bundles {
+		b, _ := raw.(map[string]any)
+		metadata, _ := b["_infoPlist"].(map[string]any)
+		if metadata["CFBundleIdentifier"] != "com.apple."+client || metadata["CFBundleExecutable"] != client {
+			continue
+		}
+		if len(bundles) == 1 {
+			delete(power, "_serviceBundles")
+		} else {
+			power["_serviceBundles"] = append(bundles[:idx:idx], bundles[idx+1:]...)
+		}
+		return true
+	}
+	return false
+}
+
+// Only shorten the relaunch delay of the services on the synchronous
+// path from the first frame to an interactive home screen. Do not make
+// them eager or extend the lifetime of the workers. Keep device identity,
+// biometrics and package services at their original backoff. Shortening
+// it causes repeated worker launches while the desktop is opening.
+func phoneRetry(job map[string]any, label string) {
+	switch label {
+	case "com.apple.manageddeviced", "com.apple.mobileactivationd",
+		"com.apple.TextInput.kbd", "com.apple.iconservices.iconservicesagent":
+		switch seconds := job["ThrottleInterval"].(type) {
+		case nil:
+		case uint64:
+			if seconds <= 2 {
+				return
+			}
+		case int64:
+			if seconds <= 2 {
+				return
+			}
+		case int:
+			if seconds <= 2 {
+				return
+			}
+		default:
+			return
+		}
+		job["ThrottleInterval"] = 2
+	}
 }
 
 // Lean profile. Keep first-boot migration, system security, widgets, the
@@ -57,8 +115,9 @@ func orchardFilter(jobs map[string]any, protected, eager map[string]bool, progra
 			continue
 		}
 		label, _ := job["Label"].(string)
+		phoneRetry(job, label)
 		switch label {
-		case "com.apple.aonsensed", "com.apple.bluetoothd", "com.apple.timed", "com.apple.WirelessRadioManager":
+		case "com.apple.aonsensed", "com.apple.bluetoothd":
 			// Register their XPC interfaces immediately. Start the worker
 			// on a client request rather than unrelated hardware events.
 			delete(job, "LaunchEvents")
@@ -70,8 +129,10 @@ func orchardFilter(jobs map[string]any, protected, eager map[string]bool, progra
 			// periodic maintenance for an absent APFS block device.
 			delete(job, "LaunchEvents")
 			continue
-		case "com.apple.powerexceptionsd", "com.apple.PerfPowerServices",
-			"com.apple.seld":
+		// Time comes from the host clock and phoneTimeZone sets localtime.
+		// Skip a second network clock on the constrained phone (iDroid).
+		case "com.apple.timed", "com.apple.powerexceptionsd", "com.apple.PerfPowerServices",
+			"com.apple.WirelessRadioManager", "com.apple.seld":
 			delete(jobs, key)
 			omitted++
 			continue
@@ -114,13 +175,13 @@ func orchardFilter(jobs map[string]any, protected, eager map[string]bool, progra
 			"logd_helper", "accountsd", "dmd", "nehelper",
 			"apsd", "cloudd", "identityservicesd", "locationd", "geod", "rapportd",
 			"accessoryd", "mobileassetd", "biomed", "corespeechd", "findmydeviced",
-			"usernotificationsd", "donotdisturbd", "liveactivitiesd", "PerfPowerTelemetryClientRegistrationService",
+			"usernotificationsd", "donotdisturbd", "liveactivitiesd",
 			"nsurlsessiond", "cdpd", "searchd", "remindd", "mobiletimerd",
 			"osanalyticshelper", "ReportCrash", "ReportCrashService", "healthd", "fitnessd",
 			"mediaanalysisd", "photoanalysisd", "mediaremoted", "siriknowledged",
 			"passd", "homed", "duetexpertd", "Spotlight", "sharingd", "calaccessd",
 			"assistant_service", "studentd", "ScreenTimeAgent", "gamecontrollerd", "weatherd", "com.apple.parsecd",
-			"cameracaptured", "PerfPowerTelemetryClientRegistrationService.xpc", "mediaplaybackd":
+			"cameracaptured", "mediaplaybackd":
 			delete(jobs, key)
 			omitted++
 		}

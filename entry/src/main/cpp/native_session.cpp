@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include "fixtures/ikernel_root.h"
 #include <AbilityKit/native_child_process.h>
+#include <window_manager/oh_display_manager.h>
 #include <chrono>
 #include <csignal>
 #include <cstring>
@@ -564,6 +565,13 @@ std::string nativeTrial(int mode, bool* success, bool lean, int graphics, bool* 
             if (memory != MAP_FAILED) {
                 display.pool = new (memory) frames::Pool;
                 display.pool->state.client = uint32_t(owner);
+                // The local reader can accept a completed frame between
+                // guest beats. Do not raise the compositor's work rate.
+                uint32_t hz = 0;
+                if (OH_NativeDisplayManager_GetDefaultDisplayRefreshRate(&hz) == DISPLAY_MANAGER_OK)
+                    display.pool->state.scanLimit = frames::scanLimit(hz);
+                OH_LOG_Print(LOG_APP, LOG_INFO, 0x3100, "OrchardPanel",
+                    "displayHz=%{public}u sharedLimit=%{public}u", hz, display.pool->state.scanLimit);
                 frames::current.store(display.pool, std::memory_order_release);
             }
         }
@@ -604,7 +612,9 @@ std::string nativeTrial(int mode, bool* success, bool lean, int graphics, bool* 
     status::StatusLink<status::Wifi> wifi;
     if (mode == 2 && status::snapshot().gauge.valid() &&
         !access((phoneHome + "/root/.system-volume").c_str(), R_OK)) request.phoneBattery = 1;
-    if (mode == 2 && status::snapshot().wifi.valid() &&
+    // A full virtual radio starts wifid and the hardware discovery jobs.
+    // The lean profile keeps iDroid's ordinary en0 route and resolver.
+    if (mode == 2 && !lean && status::snapshot().wifi.valid() &&
         !access((phoneHome + "/root/.system-volume").c_str(), R_OK)) request.phoneWifi = 1;
     orchard::video::Link video;
     if (mode == 2 && lean && request.phoneGraphics &&
@@ -622,14 +632,23 @@ std::string nativeTrial(int mode, bool* success, bool lean, int graphics, bool* 
         unsigned seen = submittedIpas.load(std::memory_order_acquire);
         auto checkAt = Clock::now();
         auto stopAt = checkAt + std::chrono::minutes(5);
-        PhoneWork sent = PhoneWork::Idle;
+        PhoneControl sent{}, control{};
         PhoneStartup startup;
+        int32_t shellPid = 0;
         auto nextReading = Clock::now();
         while (!done && !(boot && stopped.load()) && Clock::now() < deadline) {
-            if ((request.phoneBattery || request.phoneWifi) && Clock::now() >= nextReading) {
+            if ((request.phoneBattery || request.phoneWifi || (lean && mode == 2)) && Clock::now() >= nextReading) {
                 const auto reading = status::snapshot();
                 if (request.phoneBattery) gauge.update(gaugePath.c_str(), reading.gauge);
                 if (request.phoneWifi) wifi.update(wifiPath.c_str(), reading.wifi);
+                if (lean && mode == 2 && honguo::panel::firstScreenFrame()) {
+                    control.wifi = phoneSignal(reading.wifi.valid() && reading.wifi.associated,
+                                               reading.wifi.rssi, reading.wifiLevel);
+                    const auto first = phoneCell(reading.first);
+                    const auto second = phoneCell(reading.second);
+                    control.primary = first ? first : second;
+                    control.secondary = first ? second : 0;
+                }
                 nextReading = Clock::now() + std::chrono::milliseconds(200);
             }
             if (lean && mode == 2) {
@@ -646,15 +665,16 @@ std::string nativeTrial(int mode, bool* success, bool lean, int graphics, bool* 
                         state == "checking" || state == "moving" || state == "registering" ||
                         state == "restoring" || state == "waiting");
                     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - startTime);
+                    const auto programs = phonePrograms.load();
                     const bool ready = !startup.finished && startup.readyAt < 0 &&
-                        (phonePrograms.load() & honguo::phoneShellEntered) && tail(homeMarker) == "1\n";
-                    const auto stage = startup.sample(elapsed.count(), ready, honguo::panel::frameCount());
-                    const auto work = pending ? PhoneWork::Installing : stage;
-                    if (work != sent && send(sockets[0], &work, sizeof work,
-                            MSG_DONTWAIT | MSG_NOSIGNAL) == sizeof work) sent = work;
-                    checkAt = pending || !startup.finished || work != sent
+                        (programs & honguo::phoneShellEntered) && tail(homeMarker) == "1\n";
+                    const auto stage = startup.sample(elapsed.count(), ready, honguo::panel::firstScreenFrame() != 0, programs);
+                    control.work = pending ? PhoneWork::Installing : stage;
+                    checkAt = pending || !startup.finished
                         ? now + std::chrono::milliseconds(800) : Clock::time_point::max();
                 }
+                if (control != sent && send(sockets[0], &control, sizeof control,
+                        MSG_DONTWAIT | MSG_NOSIGNAL) == sizeof control) sent = control;
             }
             // The GPU owns the Metal objects of this session. Losing its
             // control peer makes further presentation impossible. Leave the
@@ -672,6 +692,15 @@ std::string nativeTrial(int mode, bool* success, bool lean, int graphics, bool* 
             if (ready < 0 || !(wait[0].revents & POLLIN) ||
                 recv(sockets[0], &report, sizeof report, MSG_TRUNC) != sizeof report) break;
             if (mode == 2) {
+                if (shellChanged(shellPid, report.phoneShellPid)) {
+                    // Backboardd may keep sending spinner frames through
+                    // the original connection after SpringBoard exits.
+                    honguo::panel::forgetScreen();
+                    checkAt = Clock::now();
+                    startup.restart(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        checkAt - startTime).count());
+                }
+                if (report.phoneShellPid) shellPid = report.phoneShellPid;
                 phonePrograms.store(report.phonePrograms);
                 phoneAppFault.store(report.phoneAppFault);
             }

@@ -5,7 +5,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/rand"
 	"embed"
 	"fmt"
 	"os"
@@ -64,21 +63,5 @@ func orchardAsset(volume *os.Root, name string, data []byte) error {
 	if !os.IsNotExist(err) {
 		return err
 	}
-	tmp := name + ".tmp-" + rand.Text()
-	f, err := volume.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0755)
-	if err != nil {
-		return err
-	}
-	defer volume.Remove(tmp)
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return volume.Rename(tmp, name)
+	return publishAsset(volume, name, data, 0755)
 }

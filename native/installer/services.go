@@ -12,10 +12,22 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func orchardLeanJobs(jobs map[string]any) {
+func orchardLeanJobs(doc, jobs map[string]any) {
+	powerLog := trimPowerLogClient(doc)
 	omitted := orchardFilter(jobs, launchdCoreKeepLabels, launchdEagerLabels, jobProgram)
+	if orchardHelpers && orchardVideo {
+		jobs["/System/Library/LaunchDaemons/cn.fhf.orchardlab.status.plist"] = map[string]any{
+			"Label":            "cn.fhf.orchardlab.status",
+			"ProgramArguments": []any{"/usr/libexec/orchard-status"},
+			"UserName":         "mobile",
+			// idroid-installd writes this on the first successful home launch.
+			// Reserve the process slot for the boot services until then.
+			"KeepAlive":   map[string]any{"PathState": map[string]any{"/private/var/idroid/home-ready": true}},
+			"ProcessType": "Background",
+		}
+	}
 	// The same upstream ownJobs pass adds the installer and DNS pair in both modes.
-	fmt.Printf("jobs omitted=%d native=%d\n", omitted, len(jobs))
+	fmt.Printf("jobs omitted=%d native=%d powerlog-trimmed=%t\n", omitted, len(jobs), powerLog)
 }
 
 // The native loader needs the original arm64e cache. Reuse fwprep's CPU
@@ -153,8 +165,17 @@ func orchardServices(lean bool, zone string) error {
 	phoneTimeZone(root, zone)
 	// iDroid's en0 service matches the one published by idroid-dns.
 	// As upstream, a failed refresh should not prevent a boot.
-	if err := syncWifiService(root, true); err != nil {
-		fmt.Println("step wifi-service skipped")
+	if orchardHelpers {
+		if created, err := seedPhoneNetwork(root, scPrefsRelPath, randomUUID); err != nil {
+			fmt.Println("step wifi-set unavailable")
+		} else {
+			if created {
+				fmt.Println("step wifi-set initialized")
+			}
+			if err := syncWifiService(root, true); err != nil {
+				fmt.Println("step wifi-service skipped")
+			}
+		}
 	}
 	if err := orchardBootPreferences(root); err != nil {
 		return err

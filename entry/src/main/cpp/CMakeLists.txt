@@ -11,7 +11,7 @@ target_compile_definitions(orchard PRIVATE ORCHARD_PHONE HONGUO_TEST_ROOT)
 target_include_directories(orchard PRIVATE "${ROOT}/out/native-src/honguo/app/entry/src/main/cpp"
     "${ROOT}/out/native-src/honguo/app/ports/idroid")
 target_include_directories(orchard PRIVATE "${ROOT}/tests" "${ROOT}/native")
-target_link_libraries(orchard PRIVATE libace_napi.z.so child_process hilog_ndk.z native_buffer native_window ohaudio
+target_link_libraries(orchard PRIVATE libace_napi.z.so child_process hilog_ndk.z qos native_buffer native_window native_display_manager ohaudio
     native_media_core native_media_codecbase native_media_vdec)
 add_subdirectory("${ROOT}/vendor/idroid" kernel)
 target_sources(ikernel PRIVATE probe.cpp runtime/mapping.cpp runtime/cache.cpp runtime/image.cpp runtime/boot.cpp

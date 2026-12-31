@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import runpy
 from pathlib import Path
 import sys
 
@@ -24,6 +25,8 @@ def inputs(sdk):
     files = [BASE / "scripts" / name for name in ("prepare-gpu.py", "gpu-rust.py", "gpu-clang.rs",
                                                   "build-gpu.ps1", "gpu-cache.py")]
     files += [UP / "gpu/sources.lock", PORT / "upstream.lock", PORT / "gpu/trees.json", PORT / "gpu/spirv.rs"]
+    patches = runpy.run_path(str(BASE / "scripts/prepare-gpu.py"))["PHONE"]
+    files.extend(BASE / "patches" / patch for patch, _ in patches.values())
     for folder in (UP, PORT):
         for name in ("reims-vgpu", "metal2vulkan"):
             files.extend(sorted(p for p in (folder / "gpu/patches" / name).iterdir() if p.is_file()))

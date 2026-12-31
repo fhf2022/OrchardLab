@@ -65,6 +65,8 @@ struct Snapshot {
     std::string zone;
     Battery gauge;
     Wifi wifi;
+    int wifiLevel = -1;
+    uint32_t first = 0, second = 0;
 };
 inline std::mutex guard;
 inline Snapshot latest;
@@ -78,9 +80,16 @@ inline void publish(const std::string& zone, const Battery& gauge) {
     if (gauge.valid()) latest.gauge = gauge;
 }
 
-inline void publishWifi(const Wifi& wifi) {
+inline void publishRadio(uint32_t first, uint32_t second) {
+    std::lock_guard hold(guard);
+    latest.first = first;
+    latest.second = second;
+}
+
+inline void publishWifi(const Wifi& wifi, int level) {
     std::lock_guard hold(guard);
     latest.wifi = wifi.valid() ? wifi : Wifi{};
+    latest.wifiLevel = level;
 }
 
 // Runs on the existing session worker, after the last guest fork. The first

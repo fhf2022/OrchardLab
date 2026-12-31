@@ -13,7 +13,10 @@ BASE = Path(__file__).resolve().parents[1]
 UP = BASE / "out/native-src/idroid"
 PORT = BASE / "out/native-src/honguo/app/ports/idroid"
 STORE = BASE / "out/gpu"
-NAMES = ("reims-vgpu", "metal2vulkan")
+PHONE = {
+    "reims-vgpu": ("ohos-staging-spares.patch", "72dfcaab6b09429e512a545357af7db914ab23dd"),
+    "metal2vulkan": ("maleoon-fetch.patch", "690bea5a2817f6c2040d252246f987294745533c"),
+}
 
 
 def git(repo, *args, read=False):
@@ -32,6 +35,14 @@ def check(repo, tree):
         raise RuntimeError(f"unexpected files in {repo}")
 
 
+def apply_phone(tree, name, honguo):
+    patch, expected = PHONE[name]
+    if git(tree, "write-tree", read=True) == honguo:
+        check(tree, honguo)
+        git(tree, "apply", "--index", "--whitespace=nowarn", str(BASE / "patches" / patch))
+    check(tree, expected)
+
+
 def prepare(name):
     pin = (UP / "gpu/sources.lock").read_text(encoding="utf8")
     (_, url, commit), = [line.split() for line in pin.splitlines() if line.startswith(name + " ")]
@@ -40,7 +51,7 @@ def prepare(name):
     trees = json.loads((PORT / "gpu/trees.json").read_text(encoding="utf8"))[name]
     final = STORE / name
     if final.exists():
-        check(final, trees["honguo"])
+        apply_phone(final, name, trees["honguo"])
         return
     with tempfile.TemporaryDirectory(prefix="build-", dir=STORE) as tmp:
         tree = Path(tmp) / name
@@ -68,10 +79,11 @@ def prepare(name):
                 git(tree, "apply", "--index", "--whitespace=nowarn", str(folder / patch))
             check(tree, trees[project])
             print(name, project, len(series), trees[project], flush=True)
+        apply_phone(tree, name, trees["honguo"])
         tree.rename(final)
 
 
 if __name__ == "__main__":
     STORE.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        list(pool.map(prepare, NAMES))
+        list(pool.map(prepare, PHONE))

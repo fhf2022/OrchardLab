@@ -6,12 +6,14 @@ export interface PanelInfo {
   panelHeight: number;
   panelConnection: number;
   firstVariedFrame: number;
+  firstScreenFrame: number;
   displayError: number;
   appFault: number;
 }
 export const panelSurface: (id: string, attached: boolean) => number;
+export const radioStatus: (first: number, second: number) => void;
 export const wifiStatus: (state: number, rssi: number, frequency: number, speed: number, address: number,
-  mask: number, gateway: number) => void;
+  mask: number, gateway: number, level: number) => void;
 export const phoneStatus: (zone: string, percent: number, state: number, plug: number, present: number,
   temperature: number, millivolts: number, milliamps: number) => void;
 export const panelState: () => PanelInfo;

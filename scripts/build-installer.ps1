@@ -36,7 +36,7 @@ if ((go version) -notmatch 'go1\.26\.12 windows/amd64') { throw 'Expected projec
 Push-Location $fw
 try {
     if ($TestOnly) {
-        $tests = @('policy.go','ipa.go','share.go','documents.go','share_windows.go','policy_test.go','ipa_test.go','share_test.go','documents_test.go')
+        $tests = @('policy.go','network.go','network_test.go','asset_publish.go','asset_publish_test.go','ipa.go','share.go','documents.go','share_windows.go','policy_test.go','ipa_test.go','share_test.go','documents_test.go')
         $files = @($tests | ForEach-Object { Join-Path "$ProjectRoot\native\installer" $_ })
         Invoke-Checked go (@('test','-count=1','-v') + $files)
         return
@@ -67,6 +67,7 @@ foreach ($name in @("data.go","install.go","launchd.go")) { Copy-Item "$fw\$name
 git -C $ms -c core.autocrlf=false apply --no-index --whitespace=error "$ProjectRoot\patches\fwprep-ios.patch"
 if ($LASTEXITCODE) { throw 'iOS installer patch' }
 Copy-Item "$ProjectRoot\native\installer\policy.go" "$ms\orchard_policy.go" -Force
+Copy-Item "$ProjectRoot\native\installer\network.go" "$ms\orchard_network.go" -Force
 Copy-Item "$ProjectRoot\native\installer\services.go" "$ms\orchard_services.go" -Force
 Copy-Item "$ProjectRoot\native\installer\ipa.go" "$ms\orchard_ipa.go" -Force
 Copy-Item "$ProjectRoot\native\installer\documents.go" "$ms\orchard_documents.go" -Force
@@ -74,6 +75,7 @@ Copy-Item "$ProjectRoot\native\installer\share.go" "$ms\orchard_share.go" -Force
 Copy-Item "$ProjectRoot\native\installer\share_linux.go" "$ms\orchard_share_linux.go" -Force
 Copy-Item "$ProjectRoot\native\installer\phone.go" "$ms\orchard.go" -Force
 Copy-Item "$ProjectRoot\native\installer\assets.go" "$ms\orchard_assets.go" -Force
+Copy-Item "$ProjectRoot\native\installer\asset_publish.go" "$ms\orchard_asset_publish.go" -Force
 Copy-Item "$ProjectRoot\native\installer\core.go" "$ms\orchard_core.go" -Force
 $profileFile = if ($WithGpu) { 'graphics.go' } else { 'software.go' }
 Copy-Item "$ProjectRoot\native\installer\$profileFile" "$ms\orchard_graphics.go" -Force
@@ -94,6 +96,13 @@ if ($GuestMode -eq 'Core' -or ($GuestMode -eq 'Auto' -and !$LocalGuestSha256 -an
     if ($LocalGuestSha256) { $arguments += $LocalGuestSha256 }
     if ($WithGpu) { $tags=@('-tags=orchard_gpu'); $arguments += '--graphics' }
     Invoke-Checked python $arguments
+    if ($WithGpu) {
+        if (!(Test-Path "$ProjectRoot\out\tools\rust\lib\rustlib\x86_64-pc-windows-gnu\bin\rust-lld.exe")) {
+            Invoke-Checked python @('-B', "$PSScriptRoot\gpu-rust.py")
+        }
+        Invoke-Checked python @('-B', "$PSScriptRoot\build-status.py", $llvm,
+            "$ms\orchard-guest\usr\libexec\orchard-status")
+    }
     Write-Host 'Building with arm64e iDroid helpers.'
 }
 $rt="$env:GOROOT\src\runtime"

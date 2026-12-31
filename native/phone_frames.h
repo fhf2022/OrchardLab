@@ -10,6 +10,9 @@ namespace orchard::frames {
 inline constexpr uint32_t notice = 0x31504748; // HGP1
 inline constexpr uint32_t width = 780, height = 1688;
 inline constexpr size_t bytes = size_t(width) * height * 4;
+constexpr uint32_t scanLimit(uint32_t hz) {
+    return hz >= 60 && hz <= 240 ? (hz > 120 ? 120 : hz) : 60;
+}
 
 // Single producer and single consumer. One plane belongs to each side and
 // one is in transit. An overloaded reader gets the newest complete picture.
@@ -20,6 +23,7 @@ struct alignas(64) Exchange {
     std::atomic<uint32_t> pending{1};
     std::atomic<uint32_t> owner{0};
     uint32_t client = 0;
+    uint32_t scanLimit = 60; // written before fork, immutable thereafter
     alignas(64) uint32_t writing = 0;
     uint64_t serial = 0; // producer only, continues across socket reconnects
     alignas(64) uint32_t reading = 2;
@@ -70,6 +74,7 @@ public:
     Plane* next() const {
         return pool && pool->state.writing < 3 ? &pool->planes[pool->state.writing] : nullptr;
     }
+    uint32_t limit() const { return pool ? scanLimit(pool->state.scanLimit) : 60; }
     const uint8_t* previous() const { return last; }
     void reset() { last = nullptr; }
     bool publish(Plane& ready, uint32_t top = 0, uint32_t bottom = height) {

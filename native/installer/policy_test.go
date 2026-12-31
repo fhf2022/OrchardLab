@@ -86,8 +86,62 @@ func TestVideoServices(t *testing.T) {
 	}
 }
 
+func TestPhoneFrameworkService(t *testing.T) {
+	const fw = "/System/Library/PrivateFrameworks/PowerLog.framework/PowerLog"
+	const name = "PerfPowerTelemetryClientRegistrationService"
+	item := map[string]any{"_infoPlist": map[string]any{"CFBundleIdentifier": "com.apple." + name, "CFBundleExecutable": name}}
+	other := map[string]any{"_infoPlist": map[string]any{"CFBundleIdentifier": "com.apple." + name, "CFBundleExecutable": "Other"}}
+	raw := []any{nil, item, other}
+	power := map[string]any{"_serviceBundles": raw}
+	tree := map[string]any{fw: power, fw + "Other": map[string]any{"_serviceBundles": raw}}
+	doc := map[string]any{"SystemLibraryTreeState": tree}
+	if !trimPowerLogClient(doc) || trimPowerLogClient(doc) || !reflect.DeepEqual(power["_serviceBundles"], []any{nil, other}) ||
+		!reflect.DeepEqual(raw, []any{nil, item, other}) {
+		t.Fatal("trim only the registration service in PowerLog once")
+	}
+	power["_serviceBundles"] = []any{item}
+	if !trimPowerLogClient(doc) || power["_serviceBundles"] != nil || trimPowerLogClient(nil) {
+		t.Fatal("empty framework or missing cache")
+	}
+}
+
+func TestPhoneRetry(t *testing.T) {
+	const label = "com.apple.manageddeviced"
+	for _, value := range []any{uint64(1), int64(0), 2, "unexpected"} {
+		job := map[string]any{"ThrottleInterval": value}
+		phoneRetry(job, label)
+		if job["ThrottleInterval"] != value {
+			t.Fatal("existing fast or unrecognized interval changed")
+		}
+	}
+	job := map[string]any{}
+	phoneRetry(job, "com.apple.iconservices.iconservicesagent")
+	if job["ThrottleInterval"] != 2 {
+		t.Fatal("home screen icon retry")
+	}
+	delete(job, "ThrottleInterval")
+	phoneRetry(job, "com.apple.iconservices.iconservicesagent.test")
+	phoneRetry(job, label+".test")
+	phoneRetry(job, "com.apple.biometrickitd.pearl")
+	phoneRetry(job, "com.apple.mobilegestalt.xpc")
+	phoneRetry(job, "com.apple.installcoordinationd")
+	phoneRetry(job, "com.apple.containermanagerd.system")
+	if len(job) != 0 {
+		t.Fatal("non system job affected")
+	}
+	phoneRetry(job, label)
+	if job["ThrottleInterval"] != 2 || len(job) != 1 {
+		t.Fatal("default delay")
+	}
+	job["ThrottleInterval"] = uint64(10)
+	phoneRetry(job, label)
+	if job["ThrottleInterval"] != 2 {
+		t.Fatal("long delay")
+	}
+}
+
 func TestLeanXPCOnDemand(t *testing.T) {
-	for _, label := range []string{"com.apple.WirelessRadioManager", "com.apple.aonsensed", "com.apple.bluetoothd", "com.apple.timed"} {
+	for _, label := range []string{"com.apple.aonsensed", "com.apple.bluetoothd"} {
 		job := map[string]any{"Label": label, "MachServices": map[string]any{"example": true},
 			"RunAtLoad": true, "LaunchEvents": map[string]any{}, "KeepAlive": true}
 		jobs := map[string]any{"job": job}
@@ -111,7 +165,7 @@ func TestLeanAPFS(t *testing.T) {
 
 func TestLeanServices(t *testing.T) {
 	core := map[string]bool{"com.apple.tccd": true, "com.apple.audiomxd": true,
-		"com.apple.aonsensed": true, "com.apple.bluetoothd": true}
+		"com.apple.aonsensed": true, "com.apple.bluetoothd": true, "com.apple.timed": true}
 	eager := map[string]bool{"com.apple.chronod": true}
 	jobs := map[string]any{"unknown": 42}
 	for _, label := range []string{"tccd", "chronod", "nanoregistryd", "nanoregistrylaunchd", "dasd", "systemstatusd", "audiomxd", "aonsensed", "bluetoothd"} {
@@ -128,13 +182,13 @@ func TestLeanServices(t *testing.T) {
 	for key, val := range jobs {
 		keep[key] = val
 	}
-	for _, name := range []string{"seld", "healthd", "apsd", "mediaanalysisd",
+	for _, name := range []string{"timed", "WirelessRadioManager", "seld", "healthd", "apsd", "mediaanalysisd",
 		"findmy.findmylocated", "icloud.searchpartyd", "purplebuddy.budd", "assetsubscriptiond", "DragUI.druid", "mobilerepaird", "biomed",
 		"appstored", "appstorecomponentsd", "amsaccountsd", "itunesstored", "jetpackassetd"} {
 		jobs[name] = map[string]any{"Label": "com.apple." + name, "Program": "/usr/libexec/" + name}
 	}
 	exe := func(j map[string]any) string { return j["Program"].(string) }
-	if n := orchardFilter(jobs, core, eager, exe); n != 16 || !reflect.DeepEqual(jobs, keep) {
+	if n := orchardFilter(jobs, core, eager, exe); n != 18 || !reflect.DeepEqual(jobs, keep) {
 		t.Fatalf("unexpected retained jobs after removing %d entries", n)
 	}
 	if orchardFilter(jobs, core, eager, exe) != 0 {

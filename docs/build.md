@@ -1,6 +1,6 @@
 # 构建选项与辅助程序
 
-先按 [README](../README.md#在手机上复现) 准备 DevEco 和调试签名。在仓库根目录用 PowerShell 7 选择下列一种方式构建。各构建共用原生 ARM64 内核和 fwprep。辅助程序与 GPU 是两个独立的构建选项。
+先按 [README](../README.md#在手机上复现) 准备 DevEco 和调试签名。在仓库根目录用 PowerShell 7 选择下列一种方式构建。各构建共用原生 ARM64 内核和 fwprep。CPU 版可以只使用源码。GPU 版需要带图形驱动的 iDroid 辅助归档。
 
 | 命令 | 辅助程序来源 |
 | --- | --- |
@@ -19,7 +19,9 @@
 
 ## 桌面 GPU 合成
 
-在上述构建命令上加 `-WithGpu` 可打包鸿果的 OHOS 图形组件。首次运行会准备 Rust 工具链并编译，后续构建会校验并复用本地缓存。在已安装系统且有辅助程序的手机上，从启动页执行以下命令。
+在有辅助归档的构建命令上加 `-WithGpu` 可打包鸿果的 OHOS 图形组件。这个选项和 `-GuestMode Core` 不能同时使用。首次运行会准备 Rust 工具链并编译，后续构建会校验并复用本地缓存。原生 HAP 使用系统 Vulkan 加载器，来宾的 Reims 图形驱动和宿主库都使用 Wire 3。
+
+`scripts/build-status.py` 用 Native SDK 的 Clang、Rust 工具链的链接器和 [apple-codesign 0.29.0](https://github.com/indygreg/apple-platform-rs/releases/tag/apple-codesign%2F0.29.0) 构建 ARM64 来宾状态栏辅助程序。Windows 版工具压缩包和可执行文件都校验 SHA-256。来宾程序独立签名，HAP 仍使用本地 DevEco 签名。在已安装系统且有辅助程序的手机上，从启动页执行以下命令。
 
 ```powershell
 ./scripts/build.ps1 -WithGpu
@@ -27,11 +29,19 @@
 ./scripts/test-boot.ps1 -Target '<手机 HDC 标识>' -Gpu -RequireStartup -MinFrames 2
 ```
 
-在 Windows 安装 x86-64 MinGW-w64 并把 `g++` 加入 PATH 后，可用 `./scripts/test-frames.ps1` 离线验证启动阶段、共享帧交接、重连和套接字回退。此测试沿用手机构建所用的面板头文件。
+如需测量点图标、长按或应用返回，先在同一来宾里操作，每次间隔至少一秒，最后一次触摸结束后再等一秒。运行 `./scripts/test-desktop.ps1 -Target '<手机 HDC 标识>' -Recent 3` 只读回看最近 3 条已完成的记录。数量可选 1 至 8 条，按先后顺序输出。`TouchUs` 是单调时钟的微秒值，`Direction` 标为 `Observed`，具体动作需要结合现场界面判断。记录过期、手势时间重叠或跨越桌面重启时，请重新采样。
+
+主屏出现后，在第一页关闭弹窗，运行 `./scripts/test-desktop.ps1 -Target '<手机 HDC 标识>' -Pairs 2`。脚本检查窗口焦点和来宾显示区域，依次左滑和右滑两轮。它把面板日志的触摸时间与 RenderService 的 `ios-displaySurface` 记录对齐。每次统计触摸后第一秒内提交并呈现的画面，重复的呈现时间只计一次。首帧延迟包含手势识别时间，间隔分位数只覆盖该窗口内相邻的画面。这些数值不能直接换算为持续帧率。
+
+- `Presented` 统计实际呈现，`Posts` 统计原生窗口成功提交。临近一秒边界提交的画面可能到下一秒才显示。
+- `ConvertMeanMs` 和 `RelayMeanMs` 是共享帧完成像素转换和交接的平均耗时。没有共享帧时留空。`NativeSubmitMeanMs` 是接收端向原生窗口提交的平均耗时。`FlushToPresentP50Ms` 从窗口提交时间戳算到系统实际呈现，取中位数。这些阶段有重叠，不能相加当成一次触摸延迟。
+- 如果一次滑动跨了两页或停在负一屏，先回第一页再测。对照两轮相同手势时，分别保留初次和后续滑动结果。
+
+在 Windows 安装 x86-64 MinGW-w64 并把 `g++` 加入 PATH 后，可用 `./scripts/test-frames.ps1` 离线验证共享内存分配、启动阶段、共享帧交接、重连和套接字回退。测试直接使用手机构建的分配器辅助函数和面板头文件。
 
 ## 在 Mac 上自行构建可选组件
 
-以下命令取自固定版本的 [iDroid 构建流程](https://github.com/tiann/iDroid/blob/a749a5a11c5b209576969e65f9df2eae7563145c/.github/workflows/apk.yml)，只打包手机移植所需的四份文件。上游使用 Xcode 27.2，需要 iPhoneOS、macOS 和 watchOS SDK。先用 `xcodebuild -version` 和 `xcodebuild -showsdks` 确认环境。请在新目录中执行。
+以下命令取自固定版本的 [iDroid 构建流程](https://github.com/tiann/iDroid/blob/a749a5a11c5b209576969e65f9df2eae7563145c/.github/workflows/apk.yml)，包含安装、状态栏、DNS、音频和图形组件。上游使用 Xcode 27.2，需要 iPhoneOS、macOS 和 watchOS SDK。先用 `xcodebuild -version` 和 `xcodebuild -showsdks` 确认环境。请在新目录中执行。
 
 ```sh
 set -eu
@@ -43,18 +53,22 @@ git checkout --detach FETCH_HEAD
 scripts/build-audio.sh
 scripts/build-installer.sh
 scripts/build-dns.sh
+scripts/gpu-sources.sh reims-vgpu
+JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh bundle
 cd build
 COPYFILE_DISABLE=1 tar -cf ios.tar \
   guest-installer/idroid-installd \
+  guest-installer/idroid-status-bar.dylib \
   guest-dns/idroid-dns \
   guest-audio/iDroidAudio.driver/iDroidAudio \
-  guest-audio/iDroidAudio.driver/Info.plist
+  guest-audio/iDroidAudio.driver/Info.plist \
+  gpu/bundle/reims-graphics.bundle
 python3 -m zipfile -c ../guest-local.zip ios.tar
 shasum -a 256 ../guest-local.zip
 ```
 
 将生成的 `idroid-guest/guest-local.zip` 复制到 Windows 项目的 `out/tools/guest-local.zip`。将 Mac 上输出的摘要传给 `-LocalGuestSha256`。摘要用于确认传输前后文件一致，无法证明来源或编译所用的提交。请只使用自己信任的构建，不要覆盖 `guest.zip`。
 
-安装器只补齐系统卷中缺失的辅助文件。如已有同名文件且内容不同，安装器会保留原文件并报错。请先确认系统卷对应的构建，避免丢失数据。
+原版 iDroid 组件仅补齐缺失文件，已有同名文件且内容不同时保留原文件并报错。自编译的 `orchard-status` 可以更新，要求旧文件与本地 `system/orchard-status.sha256` 记录一致。请先确认系统卷对应的构建，避免丢失数据。
 
 本项目已用原版 arm64e 文件重新打包，验证本地归档的校验、提取和 HAP 构建。上面的 macOS 编译步骤尚未独立实测。

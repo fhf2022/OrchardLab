@@ -24,6 +24,13 @@ function Get-GuestFrameLog($appProcess) {
     } | Select-Object -Last 1
 }
 
+function Get-OrchardStartupLog($appProcess) {
+    $logs = Invoke-Phone @('shell','hilog -x -T OrchardStartup')
+    $logs | Where-Object {
+        $_ -match "\s+$appProcess\s+\d+\s+I\s+\S*cn\.fhf\.orchardlab/OrchardStartup:.*session=\d+ firstMs=\d+ readyMs=\d+ displayMs=\d+"
+    } | Select-Object -Last 1
+}
+
 $window = Get-OrchardWindow
 $wid = $window.Win
 function Assert-BootWindow {
@@ -93,12 +100,17 @@ if (!$Observe) {
     $button = if ($Gpu) { 'run-gpu' } elseif ($Lean) { 'run-light' } else { 'run-system' }
     $xy = Get-OrchardPoint $wid $button
     $previous = Get-GuestFrameLog $window.Process
+    if ($RequireStartup) { $priorStartup = Get-OrchardStartupLog $window.Process }
     Assert-BootWindow
     Invoke-Phone @('shell',"uitest uiInput click $xy") | Out-Null
 }
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $seen = $false
 $pass = $false
+$stableFrom = -1L
+$checkShell = $RequireStartup -and $MinFrames -ge 2
+$stableShell = ''
+$earlyStartup = $null
 $last = ''
 try {
     do {
@@ -107,6 +119,7 @@ try {
             $ui = Invoke-Phone @('shell',"hidumper -s WindowManagerService -a '-w $wid -inspector'")
             if (!$ui) { throw 'Empty window inspection' }
         } catch {
+            $stableFrom = -1L
             Resume-BootObservation $_.Exception.Message
             continue
         }
@@ -119,18 +132,73 @@ try {
                 Write-Host ('{0,6:N1}s  {1}' -f $timer.Elapsed.TotalSeconds, $state.Trim())
                 $last = $state
             }
-            if ($state -match '(\d+) × (\d+) +· +(\d+) 帧 +· +(已启动 SpringBoard|SpringBoard 启动完成)' -and
-                [int]$Matches[3] -ge $MinFrames -and (!$RequireStartup -or $Matches[4] -eq 'SpringBoard 启动完成')) {
+            $waiting = $ui -match '^\s*compid: guest-waiting\s*$'
+            $eligible = $state -match '(\d+) × (\d+) +· +(\d+) 帧 +· +(已启动 SpringBoard|SpringBoard 启动完成)' -and
+                [int]$Matches[3] -ge $MinFrames -and (!$RequireStartup -or $Matches[4] -eq 'SpringBoard 启动完成') -and
+                ($MinFrames -lt 2 -or !$waiting)
+            if (!$eligible) { $stableFrom = -1L }
+            else {
                 $width = $Matches[1]
                 $height = $Matches[2]
                 $frames = $Matches[3]
+            }
+            # A trial lost SpringBoard six seconds after the first picture.
+            # Check the same process across several UI and supervisor polls.
+            if ($checkShell -and $eligible) {
+                try { $shell = Get-GuestShell } catch {
+                    $stableFrom = -1L
+                    Resume-BootObservation $_.Exception.Message
+                    continue
+                }
+                if (!$shell) {
+                    $eligible = $false
+                    $stableFrom = -1L
+                } elseif (!$Observe -and $shell.Starts -gt 1) {
+                    throw "SpringBoard restarted during boot ($($shell.Starts) starts). Use -Observe to check recovery."
+                } elseif ($stableFrom -lt 0 -or $stableShell -ne $shell.Identity) {
+                    $stableShell = $shell.Identity
+                    $stableFrom = $timer.ElapsedMilliseconds
+                    # hilog can rotate before the 12 s stability check ends.
+                    # Cache only the timing line. Never skip the final
+                    # checks of the shell, notification and actual frames.
+                    if (!$Observe -and !$earlyStartup) {
+                        try {
+                            $early = Get-OrchardStartupLog $window.Process
+                            if ($early -and $early -ne $priorStartup) {
+                                $earlyStartup = $early
+                            }
+                        } catch { Write-Verbose 'Early timing unavailable.' }
+                    }
+                }
+            }
+            if ($eligible -and (!$checkShell -or $timer.ElapsedMilliseconds - $stableFrom -ge 12000)) {
                 try { $line = Get-GuestFrameLog $window.Process } catch {
+                    $stableFrom = -1L
                     Resume-BootObservation $_.Exception.Message
                     continue
                 }
                 if ($line -and $line -ne $previous -and $line -match "guest width=$width height=$height frames=(\d+) varied=[1-9]\d*\b") {
                     if ($RequireStartup) {
+                        if ($checkShell) {
+                            Write-Output "SpringBoard stable for at least 12 s, host=$($shell.HostPid) guest=$($shell.GuestPid) starts=$($shell.Starts)."
+                        }
                         Write-Output 'SpringBoard finishedstartup notification received for this session.'
+                        if (!$Observe) {
+                            # One-second device sampling. Never report a prior run as this boot.
+                            $timed = $false
+                            try {
+                                $sample = $earlyStartup
+                                if (!$sample) { $sample = Get-OrchardStartupLog $window.Process }
+                                if ($sample -and $sample -ne $priorStartup -and
+                                    $sample -match '(session=\d+ firstMs=\d+ readyMs=\d+ displayMs=\d+)') {
+                                    Write-Output "On-device milestones $($Matches[1])"
+                                    $timed = $true
+                                }
+                            } catch { Write-Verbose 'Device timing unavailable.' }
+                            if (!$timed -and $checkShell) {
+                                Write-Output "No device sample. HDC observed the stable candidate at $stableFrom ms after the start command returned, including polling."
+                            }
+                        }
                     }
                     Write-Output "ARM64 guest displayed $width x $height, $frames frame(s). Check the actual display and touch separately."
                     $pass = $true

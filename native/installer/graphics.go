@@ -14,6 +14,7 @@ const phoneGraphics = "System/Library/Extensions/reims-graphics.bundle/"
 // The bundle's signature resources start with an underscore.
 //
 //go:embed all:orchard-guest/System/Library/Extensions/reims-graphics.bundle
+//go:embed orchard-guest/usr/libexec/orchard-status
 var graphicsAssets embed.FS
 
 func orchardGraphics(root string) error {
@@ -35,5 +36,10 @@ func orchardGraphics(root string) error {
 			return err
 		}
 	}
-	return nil
+	const client = "usr/libexec/orchard-status"
+	data, err := graphicsAssets.ReadFile("orchard-guest/" + client)
+	if err != nil {
+		return err
+	}
+	return statusAsset(root, volume, data)
 }

@@ -35,3 +35,20 @@ function Get-OrchardPoint($wid, [string]$Id) {
   $rect=Get-OrchardBounds $wid $Id
   return "$([int]($rect.left+$rect.width/2)) $([int]($rect.top+$rect.height/2))"
 }
+
+# Read only this signed debug HAP's current session trace. Backboardd
+# outlives SpringBoard, so the display socket cannot identify the shell.
+function Get-GuestShell {
+    $pattern = '^host-exec .*program=SpringBoard$|^ikernel: pid [0-9]+ .*/SpringBoard, host '
+    $trace = 'data/storage/el2/base/haps/entry/files/orchard-boot.log'
+    # The supervisor unlinks both logs at session start and keeps one
+    # earlier segment when the active log grows beyond 4 MiB.
+    $query = "if [ -r $trace.previous ]; then grep -E '$pattern' $trace.previous; fi; grep -E '$pattern' $trace"
+    $lines = @(Invoke-Phone @('shell','-b','cn.fhf.orchardlab',$query))
+    $starts = @($lines | Where-Object { $_ -match '^host-exec .*program=SpringBoard$' })
+    if (!$starts.Count -or $lines[-1] -notmatch '^host-exec ms=(\d+) host=(\d+) guest=(\d+) .*program=SpringBoard$') {
+        return
+    }
+    [pscustomobject]@{ Identity="$($Matches[1])-$($Matches[2])-$($Matches[3])"
+        HostPid=$Matches[2]; GuestPid=$Matches[3]; Starts=$starts.Count }
+}

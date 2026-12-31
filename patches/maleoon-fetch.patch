@@ -1,0 +1,82 @@
+diff --git a/crates/metal2vulkan-runtime/src/cache.rs b/crates/metal2vulkan-runtime/src/cache.rs
+index e0ea2d2..8fdcb53 100644
+--- a/crates/metal2vulkan-runtime/src/cache.rs
++++ b/crates/metal2vulkan-runtime/src/cache.rs
+@@ -3162,6 +3162,12 @@ impl Caches {
+     /// `device` is the device of the caches.
+     pub(crate) unsafe fn seed(&self, core: &Core) {
+         let (device, counters) = (&core.device, &core.counters);
++        // This driver repeatedly misses when reusing a single cache
++        // near 1 MiB. Split earlier and let the existing key index
++        // find each pipeline's part. Keep the normal total bound.
++        if core.maleoon_local_fetch && self.dir.is_some() {
++            self.part_bytes.store(512 << 10, Relaxed);
++        }
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+         std::thread::sleep(self.seed_delay);
+         // SAFETY: no data.
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index b9bf039..7df3149 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -350,6 +350,8 @@ pub(crate) struct Core {
+     /// flag costs Mali's fine meshes nothing measurable (iOS's Mercury wallpaper), where
+     /// Qualcomm's driver serializes them (#1613), so it stays off there.
+     pub(crate) raster_order_all: bool,
++    /// A colour-only fetch on the tested OHOS driver needs only a by-region barrier.
++    pub(crate) maleoon_local_fetch: bool,
+     /// `core.shader_clip_distance` enabled on this device: required for the render encoder's
+     /// depth-range folding twin (`render_encoder.rs`).
+     pub(crate) shader_clip_distance: bool,
+@@ -1170,6 +1172,15 @@ impl Device {
+             .contains(&DriverBug::RenderingPoolGrowth)
+             .then_some(crate::record::RENDERINGS_MAX);
+         let driver_id = vulkan12.driver_id.as_raw();
++        let maleoon_local_fetch = cfg!(target_env = "ohos")
++            && properties.vendor_id == 0x19e5
++            && driver_version == 0xb910_b669
++            && properties
++                .device_name_as_c_str()
++                .is_ok_and(|name| name.to_bytes() == b"Maleoon 920");
++        if maleoon_local_fetch {
++            eprintln!("orchard-gpu: Maleoon 920 local colour fetch enabled");
++        }
+         // On aarch64 Android with a Mali driver, ARM's proprietary one or Mesa's PanVK, data
+         // caches are architecturally PIPT (ARMv8-A/v9-A DDI 0487, D4.4) so cache maintenance to
+         // Point of Coherency covers all virtual aliases of the same physical page (including
+@@ -1260,6 +1271,7 @@ impl Device {
+             loop_enable,
+             avoid_multisample_tile_read,
+             raster_order_all: capabilities.raster_order && arm_proprietary,
++            maleoon_local_fetch,
+             shader_clip_distance: capabilities.features.core.shader_clip_distance == vk::TRUE,
+             multi_viewport: capabilities.features.core.multi_viewport == vk::TRUE,
+             render_passes,
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 7dd8433..33bb428 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -5187,9 +5187,21 @@ impl RenderCommandEncoder {
+         if self.drew {
+             self.shadowed.iter_mut().for_each(Shadowed::barrier);
+         }
++        // Keep the Adreno workaround on other drivers. For the tested Maleoon,
++        // draw_part still orders every colour read with pixel_ordered. The load,
++        // non-local dependencies, depth and query cases keep their original path.
++        let local_colour = self.core.maleoon_local_fetch
++            && self.pixel_regions()
++            && !self.wrote
++            && !self.beyond_owed
++            && self.pass.depth.is_none()
++            && self.pass.stencil.is_none()
++            && !self.results.open();
+         if self.drew_here
+-            && hazards != FETCH_RESTART
+-            && (hazards == 0 || (!self.owed && !self.wrote && hazards & self.scissor_cells() == 0))
++            && (local_colour
++                || (hazards != FETCH_RESTART
++                    && (hazards == 0
++                        || (!self.owed && !self.wrote && hazards & self.scissor_cells() == 0))))
+         {
+             self.pixel_owed = true;
+             if let Some(building) = self.building.as_mut() {
