@@ -105,13 +105,55 @@ static void startupChecks()
 {
     using namespace honguo;
     constexpr auto search = "/Applications/Spotlight.app/Spotlight";
-    assert(deferSearchPreview(search, PhoneWork::OpeningHome, false));
-    assert(deferSearchPreview(search, PhoneWork::FirstInteraction, false));
-    assert(!deferSearchPreview(search, PhoneWork::FirstInteraction, true));
-    assert(!deferSearchPreview(search, PhoneWork::OpeningHome, true));
-    assert(!deferSearchPreview(search, PhoneWork::Installing, false));
-    assert(deferSearchPreview(search, PhoneWork::Idle, false));
-    assert(!deferSearchPreview(search, PhoneWork::Idle, true));
+    PhoneSwitchBudget budget;
+    constexpr unsigned soft = 338 * 1024;
+    constexpr int64_t t = 1'000'000'000;
+    assert(budget.retain(t, 18, false, soft-1, false, false));
+    assert(budget.retain(2*t, 27, false, 346424, false, false));
+    assert(budget.retain(3*t, 27, false, soft, false, false));
+    assert(budget.retain(4*t, 27, false, 338768, false, false));
+    assert(!budget.aboveSince);
+    assert(budget.retain(5*t, 24, false, soft, false, false));
+    assert(!budget.retain(7*t, 24, false, soft, false, false));
+    budget = {};
+    assert(!budget.retain(t, 23, false, soft, false, false));
+    assert(!budget.retain(t, 30, false, 342*1024, false, false));
+    assert(!budget.retain(t, 17, false, soft-1, false, false));
+    assert(!budget.retain(t, 27, true, soft-1, false, false));
+    assert(!budget.retain(t, 27, false, 0, false, false));
+    assert(!budget.retain(t, 27, false, soft-1, true, false));
+    assert(!budget.retain(t, 27, false, soft-1, false, true));
+    PhoneSearch access;
+    unsigned checks = 0;
+    bool foreground = true;
+    auto inApp = [&] { ++checks; return foreground; };
+    for (auto stage : {PhoneWork::OpeningHome, PhoneWork::FirstInteraction, PhoneWork::Idle})
+        assert(access.defer(search, stage, 60, inApp));
+    assert(!access.defer(search, PhoneWork::Installing, 60, inApp));
+    assert(!access.defer("/Applications/Test.app/Spotlight", PhoneWork::Idle, 60, inApp));
+    assert(!checks);
+    access.touchUs.store(80);
+    assert(access.defer(search, PhoneWork::Idle, 800, inApp));
+    assert(checks == 1 && !access.touchUs.load());
+    foreground = false;
+    assert(access.defer(search, PhoneWork::Idle, 810, inApp));
+    assert(checks == 1);
+    access.touchUs.store(820);
+    for (auto stage : {PhoneWork::OpeningHome, PhoneWork::FirstInteraction, PhoneWork::Idle})
+        assert(!access.defer(search, stage, 900, inApp));
+    foreground = true;
+    access.directUs.store(920);
+    assert(!access.defer(search, PhoneWork::Idle, 930, inApp));
+    assert(checks == 4);
+    assert(access.defer(search, PhoneWork::Idle, 5'000'920, inApp));
+    access.reset();
+    assert(!access.touchUs.load() && !access.directUs.load());
+    access.touchUs.store(1000);
+    assert(access.defer(search, PhoneWork::Idle, 1050, [&] {
+        access.touchUs.store(1060);
+        return true;
+    }));
+    assert(access.touchUs.load() == 1060);
     static_assert(!recentSearchInput(0, 15) && !recentSearchInput(200, 199));
     static_assert(recentSearchInput(200, 200) && recentSearchInput(200, 5'000'199));
     static_assert(!recentSearchInput(200, 5'000'200));
@@ -141,7 +183,6 @@ static void startupChecks()
     assert(!finger.canSearch(1, .50f, .44f));
     assert(!finger.canSearch(0, .5f, .6f));
     assert(finger.canSearch(2, .5f, .7f));
-    assert(!deferSearchPreview("/Applications/Test.app/Spotlight", PhoneWork::OpeningHome, false));
     assert(!validPhoneWork(PhoneWork(0)) && !validPhoneWork(PhoneWork(255)));
     static_assert(phoneSignal(true, -56, 4) == 227 && phoneSignal(true, -75, 2) == 302);
     static_assert(phoneSignal(false, -56, 4) == 0 && phoneSignal(true, 0, 4) == 0);
@@ -269,6 +310,54 @@ static void startupChecks()
     puts("Boot checks: early exit signature, deadline, first frame and timeout passed");
 }
 
+// Exercise both the NEON blocks and the short final span on the phone.
+// The ordinary socket encoder provides an independent complete image.
+static void formatChecks()
+{
+    using idroid::hostlink::Picture;
+    constexpr auto pitch = width * 4 + 16;
+    std::vector<uint8_t> source(pitch * 2 * height);
+    auto a = std::make_unique<Plane>();
+    auto b = std::make_unique<Plane>();
+    Picture p{source.data(), width, height, pitch, false, true};
+    Scanout socket;
+    auto set = [&](unsigned x, unsigned y, uint32_t color) {
+        memcpy(source.data() + y * pitch + x * 4, &color, sizeof color);
+    };
+    constexpr uint32_t xr = 894u << 20 | 639u << 10 | 385u;
+    set(31, 50, xr);
+    set(779, 0, xr);
+    assert(Scanout::draw(p, *a, nullptr));
+    const uint8_t rgba[4] = {255, 128, 1, 255};
+    assert(!memcmp(a->pixels + (50 * width + 31) * 4, rgba, 4));
+    assert(!memcmp(a->pixels + (width - 1) * 4, rgba, 4));
+    auto full = socket.read(p, 1, false);
+    assert(full.size == bytes && !memcmp(full.data, a->pixels, bytes));
+    assert(!Scanout::draw(p, *b, a->pixels));
+    assert(!socket.read(p, 2, true).size);
+    set(32, 50, xr);
+    set(width - 1, 50, xr);
+    assert(Scanout::draw(p, *b, a->pixels));
+    assert(b->damage[50] == (2u | (1u << 24)));
+    auto row = socket.read(p, 3, true);
+    assert(row.header[0] == honguo::panel::kRows && row.header[1] == 50 && row.size == width * 4);
+    assert(!memcmp(row.data, b->pixels + width * 4 * 50, row.size));
+    p.rgba16f = true;
+    assert(!Scanout::draw(p, *a, b->pixels));
+    p.bgr10xr = false;
+    p.bytes_per_row = pitch * 2;
+    const _Float16 hdr[4] = {1.25f, 0.5f, -0.5f, 0.0f};
+    memcpy(source.data(), hdr, sizeof hdr);
+    assert(Scanout::draw(p, *a, b->pixels));
+    assert(a->pixels[0] == 255 && a->pixels[1] == 128 && !a->pixels[2] && a->pixels[3] == 255);
+    assert(!Scanout::draw(p, *b, a->pixels));
+    p.bytes_per_row = width * 8 - 1;
+    assert(!Scanout::draw(p, *a, nullptr));
+    p.width = width - 1;
+    assert(!Scanout::draw(p, *a, nullptr));
+    puts("Extended BGR, float16, alpha, pitched rows and socket encoder passed");
+}
+
 // Stress the same atomic hand-off with small planes. A slow consumer can
 // skip publications, but a frame must never tear or move backwards.
 struct Stress {
@@ -320,9 +409,22 @@ static void stressChecks()
 
 int main()
 {
+    honguo::panel::WindowStamps stamps;
+    for (unsigned i = 0; i < 8; ++i) {
+        auto& stamp = stamps.get(8 * i);
+        assert(!stamp.revision);
+        stamp.revision = i+1;
+    }
+    for (unsigned i = 0; i < 8; ++i) assert(stamps.get(8 * i).revision == i+1);
+    assert(!stamps.get(99).revision);
+    stamps.get(99).revision = 9;
+    assert(stamps.get(8).revision == 2 && !stamps.get(0).revision);
+    stamps = {};
+    assert(!stamps.get(8).revision);
     arenaChecks();
     startupChecks();
     stressChecks();
+    formatChecks();
     auto pool = std::make_unique<Pool>();
     pool->state.client = 123;
     current.store(pool.get());
@@ -350,9 +452,8 @@ int main()
             data[2] = red;
             auto *plane = sender.next();
             assert(plane && plane != decoder.shared);
-            uint32_t top = 0, end = 0;
-            const bool changed = Scanout::draw(pic, plane->pixels, sender.previous(), &top, &end);
-            if (changed) sender.publish(*plane, top, end);
+            const bool changed = Scanout::draw(pic, *plane, sender.previous());
+            if (changed) sender.publish(*plane);
             return changed;
         };
         assert(send(1));
@@ -376,19 +477,57 @@ int main()
         for (uint8_t c : {1, 4, 1, 4}) {
             assert(send(c));
             assert(record(decoder, notice, width, height));
-            assert(decoder.copy(output.data(), width * 4, previous, &previous) == width * 4);
+            assert(decoder.copy(output.data(), width * 4, previous, &previous) == span * 4);
             assert(output[0] == c && output[3] == 255 && output.back() == 255);
         }
         const auto old = previous;
         data[width * 4 * 111 + 2] = 22;
         assert(send(4) && record(decoder, notice, width, height));
-        assert(decoder.copy(output.data(), width * 4, previous, &previous) == width * 4);
+        assert(decoder.copy(output.data(), width * 4, previous, &previous) == span * 4);
         assert(output[width * 4 * 111] == 22);
         data[width * 4 * (height - 1) + 2] = 99;
         assert(send(4) && record(decoder, notice, width, height));
         // A second window buffer missed both updates, but not a publication.
-        assert(decoder.copy(output.data(), width * 4, old, &previous) == width * 8);
+        assert(decoder.copy(output.data(), width * 4, old, &previous) == span * 8);
         assert(output[width * 4 * (height - 1)] == 99);
+        // Two non-adjacent changes in the same row and a short final
+        // span. Never copy across the row or into window padding.
+        const size_t last = (height - 1) * width * 4;
+        data[last + 2] = 52;
+        data[last + (width - 1) * 4 + 2] = 101;
+        assert(send(4) && record(decoder, notice, width, height));
+        assert(decoder.copy(output.data(), width * 4, previous, &previous) == (span + width % span) * 4);
+        assert(output[last] == 52 && output[last + (width - 1) * 4] == 101);
+        assert(decoder.copy(output.data(), width * 4, previous) == 0);
+
+        // Arbitrarily rotated native buffers, including a stale one.
+        constexpr size_t pitch = width * 4 + 16;
+        std::vector<uint8_t> buffers[3];
+        honguo::panel::Stamp stamps[3]{};
+        for (auto& b : buffers) b.assign(pitch * height, 0x6f);
+        uint32_t seed = 41;
+        auto rnd = [&] { seed = seed * 1664525u + 1013904223u; return seed; };
+        for (unsigned i : {0u,1u,2u,0u,0u,1u,0u,1u,0u,1u,0u,1u,2u,2u,0u,1u,2u}) {
+            for (int j = 0; j < 45; ++j) {
+                const auto x = rnd() % width, y = rnd() % height;
+                data[(y * width + x) * 4 + 2] ^= 0x6d;
+            }
+            assert(send(4) && record(decoder, notice, width, height));
+            auto& b = buffers[i];
+            const auto age = previous.revision + 1 - stamps[i].revision;
+            const auto n = decoder.copy(b.data(), pitch, stamps[i], &stamps[i]);
+            if (age > DamageHistory::capacity) assert(n == bytes);
+            else assert(n > 0 && n < bytes);
+            for (size_t y = 0; y < height; ++y) {
+                const auto *d = b.data() + y * pitch;
+                assert(!memcmp(d, decoder.imageData() + y * width * 4, width * 4));
+                for (size_t x = 0; x < width; ++x)
+                    assert(d[x * 4] == data[(y * width + x) * 4 + 2] && d[x * 4 + 3] == 255);
+                for (size_t x = width * 4; x < pitch; ++x) assert(d[x] == 0x6f);
+            }
+            previous = stamps[i];
+        }
+        puts("Native damage: edge spans, padding, 3 rotated buffers, stale fallback and pixels passed");
         sender.reset();
         assert(send(4) && record(decoder, notice, width, height));
         assert(decoder.copy(output.data(), width * 4, previous, &previous) == bytes);
@@ -403,7 +542,7 @@ int main()
     second.attach(123);
     auto *plane = second.next();
     assert(plane && plane != decoder.shared);
-    assert(Scanout::draw(pic, plane->pixels, second.previous()));
+    assert(Scanout::draw(pic, *plane, second.previous()));
     second.publish(*plane);
     assert(record(decoder, notice, width, height));
     assert(decoder.imageData()[0] == 5);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -58,11 +59,55 @@ constexpr bool recentSearchInput(uint64_t inputUs, uint64_t nowUs)
     return inputUs && nowUs >= inputUs && nowUs - inputUs < 5'000'000;
 }
 
-constexpr bool deferSearchPreview(std::string_view path, PhoneWork work, bool maySearch)
-{
-    return !maySearch && (work == PhoneWork::OpeningHome || work == PhoneWork::FirstInteraction ||
-                          work == PhoneWork::Idle) && path == "/Applications/Spotlight.app/Spotlight";
-}
+// Keep a single background app switchable. A service launch can add
+// several MiB of page tables for just one sample. Allow a brief excursion
+// only when the available memory is healthy. Real pressure wins at once.
+struct PhoneSwitchBudget {
+    int64_t aboveSince = 0;
+
+    constexpr bool retain(int64_t now, int available, bool incomplete, unsigned tablesKiB,
+                          bool hidden, bool installing)
+    {
+        if (now <= 0 || incomplete || available < 18 || !tablesKiB || hidden || installing ||
+            tablesKiB >= 342u * 1024) return false;
+        if (tablesKiB < 338u * 1024) {
+            aboveSince = 0;
+            return true;
+        }
+        if (available < 24) return false;
+        if (!aboveSince) aboveSince = now;
+        return now >= aboveSince && now - aboveSince < 2'000'000'000LL;
+    }
+};
+
+// Only two timestamps cross the input/process boundary. A key or
+// multi-touch shortcut can request Search over an app. A one-finger
+// drag in a foreground app is likely just scrolling its contents.
+struct PhoneSearch {
+    std::atomic<uint64_t> touchUs{0}, directUs{0};
+
+    void reset()
+    {
+        touchUs.store(0, std::memory_order_release);
+        directUs.store(0, std::memory_order_release);
+    }
+
+    template <typename Foreground>
+    bool defer(std::string_view path, PhoneWork work, uint64_t nowUs, Foreground foreground)
+    {
+        if (path != "/Applications/Spotlight.app/Spotlight" ||
+            (work != PhoneWork::OpeningHome && work != PhoneWork::FirstInteraction &&
+             work != PhoneWork::Idle)) return false;
+        if (recentSearchInput(directUs.load(std::memory_order_acquire), nowUs)) return false;
+        auto input = touchUs.load(std::memory_order_acquire);
+        if (!recentSearchInput(input, nowUs)) return true;
+        if (!foreground()) return false;
+        // Discard a scroll even if the app later moves to the background.
+        // Do not erase an intervening touch on the newly visible Home.
+        touchUs.compare_exchange_strong(input, 0, std::memory_order_relaxed);
+        return true;
+    }
+};
 
 // The status-only path sends a signal strength, not a network identity.
 // -1 waits for a desktop, 0 removes the override. The low two bits hold

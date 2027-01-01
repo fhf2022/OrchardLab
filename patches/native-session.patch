@@ -445,7 +445,7 @@ index 0e3e77d..a594915 100644
  napi_value foreground(napi_env env, napi_callback_info info);
  napi_value surface(napi_env env, napi_callback_info info);
 diff --git a/app/entry/src/main/cpp/macos/panel_window.h b/app/entry/src/main/cpp/macos/panel_window.h
-index 484f34c..33f9641 100644
+index 484f34c..84f2580 100644
 --- a/app/entry/src/main/cpp/macos/panel_window.h
 +++ b/app/entry/src/main/cpp/macos/panel_window.h
 @@ -14,6 +14,7 @@ namespace honguo::panel {
@@ -456,17 +456,62 @@ index 484f34c..33f9641 100644
      ~Window() { release(); }
      Window() = default;
      Window(const Window &) = delete;
-@@ -97,7 +98,7 @@ private:
+@@ -46,15 +47,11 @@ public:
+             close(fence);
+         }
+         if (!buffer) return rc ? rc : -EIO;
+-        Stamp written;
+-        uint32_t sequence = 0;
+-        if (!rc) rc = fill(buffer, decoder, sequence, written);
++        if (!rc) rc = fill(buffer, decoder);
+         if (!rc) rc = OH_NativeWindow_NativeWindowFlushBuffer(window, buffer, -1, Region{});
+         if (rc) {
+             stamps = {};
+             OH_NativeWindow_NativeWindowAbortBuffer(window, buffer);
+-        } else {
+-            stamps[sequence % stamps.size()] = {sequence, written};
+         }
+         return rc;
+     }
+@@ -62,10 +59,7 @@ public:
+ private:
+     OHNativeWindow *window = nullptr;
+     uint32_t width = 0, height = 0;
+-    struct Record { uint32_t sequence{}; Stamp content; };
+-    // Native buffer sequence numbers identify storage across dequeues.
+-    // Conflicts only cost one full repaint. Do not retain native buffers.
+-    std::array<Record, 8> stamps{};
++    WindowStamps stamps;
+ 
+     int configure(uint64_t id, const Bitmap &frame)
+     {
+@@ -82,7 +76,7 @@ private:
+         return rc;
+     }
+ 
+-    int fill(OHNativeWindowBuffer *buffer, const Decoder &decoder, uint32_t &sequence, Stamp &written)
++    int fill(OHNativeWindowBuffer *buffer, const Decoder &decoder)
+     {
+         auto *handle = OH_NativeWindow_GetBufferHandleFromNative(buffer);
+         if (!handle || handle->width != int(width) || handle->height != int(height) ||
+@@ -95,10 +89,11 @@ private:
+         void *dst = nullptr;
+         rc = OH_NativeBuffer_Map(native, &dst);
          if (rc) return rc;
-         sequence = OH_NativeBuffer_GetSeqNum(native);
-         const auto &record = stamps[sequence % stamps.size()];
+-        sequence = OH_NativeBuffer_GetSeqNum(native);
+-        const auto &record = stamps[sequence % stamps.size()];
 -        if (dst) decoder.copy(static_cast<uint8_t *>(dst), handle->stride,
-+        if (dst) writtenBytes = decoder.copy(static_cast<uint8_t *>(dst), handle->stride,
-             sequence == record.sequence ? record.content : Stamp{}, &written);
+-            sequence == record.sequence ? record.content : Stamp{}, &written);
++        if (dst) {
++            // A failed unmap or flush clears all stamps in present().
++            auto &stamp = stamps.get(OH_NativeBuffer_GetSeqNum(native));
++            writtenBytes = decoder.copy(static_cast<uint8_t *>(dst), handle->stride, stamp, &stamp);
++        }
          rc = OH_NativeBuffer_Unmap(native);
          return dst ? rc : -EFAULT;
+     }
 diff --git a/app/entry/src/main/cpp/macos/panel_wire.h b/app/entry/src/main/cpp/macos/panel_wire.h
-index f588bd6..448472e 100644
+index f588bd6..6b019f9 100644
 --- a/app/entry/src/main/cpp/macos/panel_wire.h
 +++ b/app/entry/src/main/cpp/macos/panel_wire.h
 @@ -4,6 +4,9 @@
@@ -479,13 +524,35 @@ index f588bd6..448472e 100644
  #include <algorithm>
  #include <array>
  #include <bitset>
-@@ -152,6 +155,24 @@ struct Stamp {
+@@ -149,9 +152,46 @@ struct Stamp {
+     uint32_t left = 0, top = 0, right = 0, bottom = 0;
+ };
+ 
++// Native buffer IDs need not be consecutive. Keep only the last
++// contents for each ID, never a native buffer or a mapped address.
++class WindowStamps {
++    struct Record { uint32_t sequence{}; Stamp content; };
++    std::array<Record, 8> records{};
++public:
++    Stamp &get(uint32_t sequence)
++    {
++        auto *oldest = &records.front();
++        for (auto &record : records) {
++            if (record.sequence == sequence && record.content.revision) return record.content;
++            if (record.content.revision < oldest->content.revision) oldest = &record;
++        }
++        *oldest = {sequence, {}};
++        return oldest->content;
++    }
++};
++
  class Decoder {
  public:
      Bitmap frame;
 +#ifdef ORCHARD_PHONE
 +    const orchard::frames::Plane *shared = nullptr;
 +    uint64_t sharedSerial = 0;
++    orchard::frames::DamageHistory damage;
 +#endif
 +    const uint8_t *imageData() const
 +    {
@@ -504,7 +571,7 @@ index f588bd6..448472e 100644
      bool dirty = false;
      bool power = true;
      uint32_t frames = 0;
-@@ -202,13 +223,40 @@ public:
+@@ -202,34 +242,70 @@ public:
      // initial frame or an alpha-only change is not a visible desktop.
      bool hasColorVariation() const
      {
@@ -548,8 +615,12 @@ index f588bd6..448472e 100644
      // A native buffer can skip several changes. Restore modified rows and
      // the old cursor from the last complete image. The window is write-only.
      size_t copy(uint8_t *dst, size_t stride, Stamp previous = {}, Stamp *written = nullptr) const
-@@ -217,10 +265,10 @@ public:
+     {
+         const size_t row = size_t(frame.width) * 4;
          size_t bytes = 0;
++#ifdef ORCHARD_PHONE
++        if (shared && revision - previous.revision > damage.capacity) previous = {};
++#endif
          if (!previous.revision || previous.revision < fullRevision || previous.revision > revision) {
              if (power && row == stride) {
 -                memcpy(dst, frame.pixels.data(), row * frame.height);
@@ -561,7 +632,14 @@ index f588bd6..448472e 100644
                      else std::fill_n(reinterpret_cast<uint32_t *>(dst + y * stride), frame.width, 0xff000000u);
                  }
              }
-@@ -229,7 +277,7 @@ public:
+             bytes = row * frame.height;
+         } else if (power) {
++#ifdef ORCHARD_PHONE
++            if (shared) {
++                if (previous.revision != revision)
++                    bytes = damage.copy(dst, stride, imageData(), previous.revision, revision);
++            } else
++#endif
              if (previous.revision != revision) {
                  for (uint32_t y = 0; y < frame.height; ++y) {
                      if (changedAt[y] <= previous.revision) continue;
@@ -570,16 +648,21 @@ index f588bd6..448472e 100644
                      bytes += row;
                  }
              }
-@@ -239,7 +287,7 @@ public:
+@@ -238,8 +314,12 @@ public:
+                 const size_t offset = previous.left * 4;
                  const size_t span = (previous.right - previous.left) * 4;
                  for (uint32_t y = previous.top; y < previous.bottom; ++y) {
++#ifdef ORCHARD_PHONE
++                    if (!shared && changedAt[y] > previous.revision) continue;
++#else
                      if (changedAt[y] > previous.revision) continue;
 -                    memcpy(dst + y * stride + offset, frame.pixels.data() + y * row + offset, span);
++#endif
 +                    memcpy(dst + y * stride + offset, imageData() + y * row + offset, span);
                      bytes += span;
                  }
              }
-@@ -261,7 +309,7 @@ public:
+@@ -261,7 +341,7 @@ public:
              for (int x = x0; x < x1; ++x) {
                  const auto sx = uint64_t(x - left) * cursor.width / w;
                  const auto *s = cursor.pixels.data() + 4 * (sy * cursor.width + sx);
@@ -588,7 +671,7 @@ index f588bd6..448472e 100644
                  auto *d = dst + y * stride + 4 * x;
                  for (int i = 0; i < 3; ++i) d[i] = (int(s[i]) * s[3] + int(base[i]) * (255 - s[3]) + 127) / 255;
                  d[3] = 255;
-@@ -286,6 +334,31 @@ private:
+@@ -286,6 +366,29 @@ private:
      bool begin()
      {
          const auto [type, a, b, c] = header;
@@ -601,15 +684,13 @@ index f588bd6..448472e 100644
 +            shared = &pool->planes[pool->state.reading];
 +            frame.width = a;
 +            frame.height = b;
-+            changedAt.resize(b);
-+            // The previous plane was released by acquire(). Only consult
-+            // the saved serial. Coalesced frames need a complete repaint.
-+            if (sharedSerial && shared->serial == sharedSerial + 1 && shared->top < shared->bottom &&
-+                shared->bottom <= b && shared->bottom - shared->top < b) {
-+                std::fill_n(changedAt.begin() + shared->top, shared->bottom - shared->top, ++revision);
-+            } else {
-+                fullRevision = ++revision;
-+            }
++            // Copy mask metadata while this plane is still owned. A
++            // coalesced frame has no contiguous history, repaint it all.
++            ++revision;
++            if (sharedSerial && shared->serial == sharedSerial + 1)
++                damage.changes[revision % damage.capacity] = shared->damage;
++            else
++                fullRevision = revision;
 +            sharedSerial = shared->serial;
 +            ++frames;
 +            dirty = true;
@@ -620,7 +701,7 @@ index f588bd6..448472e 100644
          if (type == tag("IDFB") || type == tag("IDCB")) {
              if (!validFrame(a, b) || (type == tag("IDCB") && (a > 1024 || b > 1024))) return false;
              remaining = a * b * 4;
-@@ -334,6 +407,10 @@ private:
+@@ -334,6 +437,10 @@ private:
              bitmap.height = header[2];
              bitmap.pixels.swap(payload());
              if (picture) {
@@ -898,7 +979,7 @@ index a26e539..3e9a9b5 100644
          // normally after sending this report, including after a crash.
          char line[224];
 diff --git a/app/ports/idroid/ohos/cache_history.h b/app/ports/idroid/ohos/cache_history.h
-index 6ab1eb0..eac5ea6 100644
+index 6ab1eb0..a0989cc 100644
 --- a/app/ports/idroid/ohos/cache_history.h
 +++ b/app/ports/idroid/ohos/cache_history.h
 @@ -2,6 +2,7 @@
@@ -924,7 +1005,7 @@ index 6ab1eb0..eac5ea6 100644
 +    bool phoneLean = false;
 +    std::atomic<PhoneWork> phoneWork{PhoneWork::Idle};
 +    std::atomic<int> phoneStatus{-1};
-+    std::atomic<uint64_t> phoneSearchInputUs{0}, phoneSearchDirectUs{0};
++    PhoneSearch phoneSearch;
 +    std::atomic<bool> phoneSearchDeferred{false};
 +    std::atomic<unsigned> phoneTablesKiB{0}, phoneDeferred{0};
  
@@ -1148,10 +1229,20 @@ index 88b37e1..08cff9d 100644
      unsigned tables = 0, shared = 0, anon = 0, files = 0, rss = 0, maps = 0;
      if (FILE *status = fopen("/proc/self/status", "re")) {
 diff --git a/app/ports/idroid/ohos/panel_scan.h b/app/ports/idroid/ohos/panel_scan.h
-index 6ed694f..308d493 100644
+index 6ed694f..efbddc6 100644
 --- a/app/ports/idroid/ohos/panel_scan.h
 +++ b/app/ports/idroid/ohos/panel_scan.h
-@@ -23,6 +23,38 @@ public:
+@@ -3,6 +3,9 @@
+ 
+ #include "hostlink.h"
+ #include "panel_rows.h"
++#ifdef ORCHARD_FRAMES
++#include "phone_frames.h"
++#endif
+ #include <cstddef>
+ #include <cstring>
+ #include <vector>
+@@ -23,6 +26,31 @@ public:
          size_t size;
      };
  
@@ -1159,37 +1250,105 @@ index 6ed694f..308d493 100644
 +    // Convert straight into the unowned plane. A reused plane contains the
 +    // picture from two or three presents ago. Compare against the previously
 +    // *published* one so that an A -> B -> A transition is never suppressed.
-+    static bool draw(const idroid::hostlink::Picture &p, uint8_t *pixels, const uint8_t *previous,
-+                     uint32_t *top = nullptr, uint32_t *bottom = nullptr)
++    static bool draw(const idroid::hostlink::Picture &p, orchard::frames::Plane &target,
++                     const uint8_t *previous)
 +    {
 +        const size_t source = p.rgba16f ? 8 : 4;
-+        if (!validFrame(p.width, p.height) || !p.pixels || (p.rgba16f && p.bgr10xr) ||
-+            p.bytes_per_row < p.width * source || p.bytes_per_row > SIZE_MAX / p.height) return false;
++        static_assert(orchard::frames::span == 32);
++        if (p.width != orchard::frames::width || p.height != orchard::frames::height ||
++            !p.pixels || (p.rgba16f && p.bgr10xr) || p.bytes_per_row < p.width * source ||
++            p.bytes_per_row > SIZE_MAX / p.height) return false;
 +        const size_t pitch = p.width * 4;
-+        uint32_t first = previous ? p.height : 0;
++        uint32_t changed = 0;
 +        for (uint32_t y = 0; y < p.height; ++y) {
-+            auto *d = pixels + y * pitch;
-+            convert(p.pixels + y * p.bytes_per_row, d, p);
-+            if (first == p.height && memcmp(d, previous + y * pitch, pitch)) first = y;
++            auto *d = target.pixels + y * pitch;
++            const auto *s = p.pixels + y * p.bytes_per_row;
++            const auto *reference = previous ? previous + y * pitch : d;
++            target.damage[y] = convert<true>(s, d, p, reference);
++            changed |= target.damage[y];
 +        }
-+        if (first == p.height) return false;
-+        if (top) *top = first;
-+        if (bottom) {
-+            uint32_t end = p.height;
-+            while (previous && end > first + 1) {
-+                const auto offset = (end - 1) * pitch;
-+                if (memcmp(pixels + offset, previous + offset, pitch)) break;
-+                --end;
-+            }
-+            *bottom = end;
-+        }
-+        return true;
++        return !previous || changed != 0;
 +    }
 +#endif
 +
      Block read(const idroid::hostlink::Picture &p, uint32_t sequence, bool rows)
      {
          const size_t source = p.rgba16f ? 8 : 4;
+@@ -39,7 +67,7 @@ public:
+         for (uint32_t y = 0; y < height; ++y) {
+             const auto *s = p.pixels + y * p.bytes_per_row;
+             auto *d = pixels.data() + y * pitch;
+-            if (convert(s, d, p) || resized) {
++            if (convert<false>(s, d, p, d) || resized) {
+                 if (!end) first = y;
+                 end = y + 1;
+             }
+@@ -85,36 +113,39 @@ private:
+         return vorrq_u8(vqtbl1q_u8(src, swizzle), vreinterpretq_u8_u32(alpha));
+     }
+ 
+-    template<bool extended>
+-    static bool blocks(const uint8_t *s, uint8_t *d, uint32_t width)
++    template<bool extended, bool shared>
++    static uint32_t blocks(const uint8_t *s, uint8_t *d, uint32_t width, const uint8_t *ref)
+     {
+-        bool changed = false;
+-        for (uint32_t x = 0; x + 16 <= width; x += 16, d += 64, s += 64) {
++        uint32_t changed = 0;
++        for (uint32_t x = 0; x + 16 <= width; x += 16, d += 64, s += 64, ref += 64) {
+             const auto a = opaque<extended>(s);
+             const auto b = opaque<extended>(s + 16);
+             const auto c = opaque<extended>(s + 32);
+             const auto e = opaque<extended>(s + 48);
+-            // Any differing channel counts. Skip writes to unchanged blocks.
+-            const auto ab = vorrq_u8(veorq_u8(a, vld1q_u8(d)), veorq_u8(b, vld1q_u8(d + 16)));
+-            const auto ce = vorrq_u8(veorq_u8(c, vld1q_u8(d + 32)), veorq_u8(e, vld1q_u8(d + 48)));
+-            if (!vmaxvq_u8(vorrq_u8(ab, ce))) continue;
++            // The socket path compares against its own output and can
++            // skip stores. A recycled shared plane needs every pixel.
++            const auto ab = vorrq_u8(veorq_u8(a, vld1q_u8(ref)), veorq_u8(b, vld1q_u8(ref + 16)));
++            const auto ce = vorrq_u8(veorq_u8(c, vld1q_u8(ref + 32)), veorq_u8(e, vld1q_u8(ref + 48)));
++            if (vmaxvq_u8(vorrq_u8(ab, ce))) changed |= shared ? (1u << (x / 32)) : 1u;
++            else if (!shared) continue;
+             vst1q_u8(d, a);
+             vst1q_u8(d + 16, b);
+             vst1q_u8(d + 32, c);
+             vst1q_u8(d + 48, e);
+-            changed = true;
+         }
+         return changed;
+     }
+ #endif
+ 
+-    static bool convert(const uint8_t *s, uint8_t *d, const idroid::hostlink::Picture &p)
++    template<bool shared>
++    static uint32_t convert(const uint8_t *s, uint8_t *d, const idroid::hostlink::Picture &p, const uint8_t *ref)
+     {
+-        bool changed = false;
++        uint32_t changed = 0;
+         uint32_t x = 0;
+ #if defined(__aarch64__)
+         if (!p.rgba16f) {
+-            changed = p.bgr10xr ? blocks<true>(s, d, p.width) : blocks<false>(s, d, p.width);
++            changed = p.bgr10xr ? blocks<true, shared>(s, d, p.width, ref)
++                                : blocks<false, shared>(s, d, p.width, ref);
+             x = p.width & ~15u;
+             s += x * 4;
+             d += x * 4;
+@@ -138,10 +169,10 @@ private:
+                 pixel |= s[2] | (uint32_t(s[1]) << 8) | (uint32_t(s[0]) << 16);
+             }
+             uint32_t old;
+-            memcpy(&old, d, sizeof old);
+-            if (old == pixel) continue;
++            memcpy(&old, ref + x * 4, sizeof old);
++            if (old != pixel) changed |= shared ? (1u << (x / 32)) : 1u;
++            else if (!shared) continue;
+             memcpy(d, &pixel, sizeof pixel);
+-            changed = true;
+         }
+         return changed;
+     }
 diff --git a/app/ports/idroid/tests/cache_text.cpp b/app/ports/idroid/tests/cache_text.cpp
 index 1bf6f76..a2f1b28 100644
 --- a/app/ports/idroid/tests/cache_text.cpp

@@ -20,8 +20,13 @@ function Get-OrchardPace($processId) {
             $touch = [long]$Matches[3]
             # Older HAPs may not report conversion and relay costs.
             $cost = [regex]::Match($line, 'presentUs=(\d+) shared=(\d+) convertUs=(\d+) relayUs=(\d+)')
+            $write = [regex]::Match($line, '\bwriteKiB=(\d+)\b')
+            $peak = [regex]::Match($line, '\bpeakUs=(\d+)\b')
             [pscustomobject]@{
                 Posts=$posts
+                SharedPosts=if ($cost.Success) { [int]$cost.Groups[2].Value }
+                PostGapMaxMs=if ($peak.Success -and $posts -gt 1) { [int]$peak.Groups[1].Value / 1000.0 }
+                WriteKiB=if ($write.Success -and $posts) { [int]$write.Groups[1].Value }
                 First=$first
                 Touch=$touch
                 SubmitMs=if ($cost.Success -and $posts) { [int]$cost.Groups[1].Value / 1000.0 }
@@ -93,6 +98,9 @@ function Measure-OrchardGesture($touch, $records, $i, $direction) {
         ConvertMeanMs=$touch.ConvertMs
         RelayMeanMs=$touch.RelayMs
         NativeSubmitMeanMs=$touch.SubmitMs
+        NativeWriteMeanKiB=$touch.WriteKiB
+        SharedPosts=$touch.SharedPosts
+        PostGapMaxMs=$touch.PostGapMaxMs
     }
 }
 

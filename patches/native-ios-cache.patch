@@ -258,7 +258,7 @@ index 476291c..033e6e1 100644
      if (g_display_fd >= 0) ::close(g_display_fd);
      g_display_fd = -1;
 diff --git a/kernel/hostlink.cpp b/kernel/hostlink.cpp
-index f5d26a9..071d527 100644
+index f5d26a9..b005106 100644
 --- a/kernel/hostlink.cpp
 +++ b/kernel/hostlink.cpp
 @@ -4,6 +4,12 @@
@@ -294,9 +294,9 @@ index f5d26a9..071d527 100644
 +      if (auto* h = honguo::cache_text::history; h && h->phoneLean) {
 +        if (in.kind == Input::kKey || in.kind == Input::kKeyboardKey ||
 +            (in.kind == Input::kTouch && in.a != 0))
-+          h->phoneSearchDirectUs.store(now_us(), std::memory_order_release);
++          h->phoneSearch.directUs.store(now_us(), std::memory_order_release);
 +        else if (in.kind == Input::kTouch && gesture.canSearch(in.b, in.x, in.y))
-+          h->phoneSearchInputUs.store(now_us(), std::memory_order_release);
++          h->phoneSearch.touchUs.store(now_us(), std::memory_order_release);
 +      }
 +#endif
        emit(in);
@@ -331,7 +331,7 @@ index f5d26a9..071d527 100644
        const uint64_t rem_us = pacer.wait_us(now, cap_fps);
        if (rem_us > 0) {
          struct timespec until;
-@@ -802,6 +835,29 @@ void* serve_client(void* arg) {
+@@ -802,6 +835,27 @@ void* serve_client(void* arg) {
      auto unlock = g_scanout_unlock.load();
      Picture source;
      if (!lock || !unlock || !lock(&source)) continue;
@@ -339,13 +339,11 @@ index f5d26a9..071d527 100644
 +    if (auto *plane = publisher.next(); plane && source.width == orchard::frames::width &&
 +        source.height == orchard::frames::height) {
 +      plane->started = now_us();
-+      uint32_t top = 0, bottom = source.height;
-+      const bool changed = honguo::panel::Scanout::draw(source, plane->pixels, publisher.previous(),
-+                                                      &top, &bottom);
++      const bool changed = honguo::panel::Scanout::draw(source, *plane, publisher.previous());
 +      unlock();
 +      if (!changed) continue;
 +      plane->converted = now_us();
-+      publisher.publish(*plane, top, bottom);
++      publisher.publish(*plane);
 +      sharedLast = true;
 +      const uint32_t notice[4]{orchard::frames::notice, orchard::frames::width, orchard::frames::height, seen};
 +      if (!write_all(fd, notice, sizeof notice)) break;
@@ -550,22 +548,23 @@ index cb7d4c5..71c72e8 100644
    if (wait_battery || wait_wifi) {
      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
 diff --git a/kernel/proc.cpp b/kernel/proc.cpp
-index ea5c4e6..606358f 100644
+index ea5c4e6..6f9f77d 100644
 --- a/kernel/proc.cpp
 +++ b/kernel/proc.cpp
-@@ -300,6 +300,11 @@ struct Table {
+@@ -300,6 +300,12 @@ struct Table {
    // Bumped and futex-woken on every process event (exec, fork, exit, a watched signal, a
    // freed stray record): pid 1's process watcher sleeps on it, and claim_reservation_or_exit.
    std::atomic<uint32_t> events;
 +#if defined(__OHOS__) && defined(HONGUO_DEBUG_FAULTS)
 +  int32_t phone_recent_pid;
 +  int64_t phone_recent_at;
++  honguo::PhoneSwitchBudget phone_switch;
 +  honguo::PhoneWork phone_work;
 +#endif
    void* slots[8];                // shared kernel objects other modules keep (by name below)
    int32_t next_pid;
    std::atomic<MemoryPressure> pressure;  // shared percentage and sample validity
-@@ -1175,6 +1180,48 @@ static void write_oom_score_adj(pid_t host, int score) {
+@@ -1175,6 +1181,55 @@ static void write_oom_score_adj(pid_t host, int score) {
    close(fd);
  }
  
@@ -585,12 +584,19 @@ index ea5c4e6..606358f 100644
 +  if (job == "cn.fhf.orchardlab.status")
 +    return stage == honguo::PhoneWork::LoadingPoster || stage == honguo::PhoneWork::OpeningHome ||
 +           stage == honguo::PhoneWork::FirstInteraction;
++  // InputUI waits synchronously for its on-demand keyboard worker.
++  // Preserve its priority across the launch proxy while Home is visible.
++  if (job == "com.apple.TextInput.kbd")
++    return stage == honguo::PhoneWork::FirstInteraction || stage == honguo::PhoneWork::Idle;
 +  // The hardware properties service ran just before activation
 +  // and the live wallpaper on this firmware. Only cover its launch, not subsequent unrelated requests.
 +  if (stage == honguo::PhoneWork::OpeningHome)
 +    return job == "com.apple.mobilegestalt.xpc" || job == "com.apple.mobileactivationd";
 +  return stage == honguo::PhoneWork::LoadingPoster && job == "com.apple.iconservices.iconservicesagent";
 +}
++static_assert(phone_boot_proxy("com.apple.TextInput.kbd", honguo::PhoneWork::Idle));
++static_assert(!phone_boot_proxy("com.apple.TextInput.kbd", honguo::PhoneWork::LoadingPoster));
++static_assert(!phone_boot_proxy("com.apple.TextInput.kbd.extra", honguo::PhoneWork::Idle));
 +static_assert(phone_boot_proxy("com.apple.fontservicesd", honguo::PhoneWork::OpeningHome));
 +static_assert(!phone_boot_proxy("com.apple.fontservicesd.extra", honguo::PhoneWork::OpeningHome));
 +static_assert(phone_boot_proxy("com.apple.containermanagerd.system", honguo::PhoneWork::Idle));
@@ -614,7 +620,7 @@ index ea5c4e6..606358f 100644
  static int process_score(const Proc& p, bool suspended) {
  #ifdef __OHOS__
  #ifdef HONGUO_DISK_WORKER
-@@ -1232,7 +1279,17 @@ void record_exec_image(const char* gpath, char* canonical_out, size_t canonical_
+@@ -1232,7 +1287,17 @@ void record_exec_image(const char* gpath, char* canonical_out, size_t canonical_
        ++me.argc;
      }
      // Here, for pid_suspend may already hold this process, and sets this under the same lock.
@@ -633,7 +639,7 @@ index ea5c4e6..606358f 100644
    }
  #if defined(__OHOS__) && defined(HONGUO_DEBUG_FAULTS)
    if (auto tty = honguo::terminal::find(0); tty && !tty.master) {
-@@ -1929,6 +1986,33 @@ static void clear_assumed_identity();
+@@ -1929,6 +1994,33 @@ static void clear_assumed_identity();
    if (exec_start) {
      const auto enter = honguo::monotonicUs();
      const char* leaf = strrchr(resolved, '/');
@@ -655,7 +661,7 @@ index ea5c4e6..606358f 100644
 +          uint64_t previous = 0;
 +          if (path::resolve("/private/var/idroid/home-ready", false, hp) == 0 &&
 +              !lstat(hp, &st) && S_ISREG(st.st_mode)) previous = st.st_ino;
-+          history.phoneSearchInputUs.store(0, std::memory_order_release);
++          history.phoneSearch.reset();
 +          history.phoneSearchDeferred.store(false, std::memory_order_relaxed);
 +          history.previousHomeInode.store(previous, std::memory_order_release);
 +          step |= honguo::phoneShellRestarted;
@@ -667,7 +673,7 @@ index ea5c4e6..606358f 100644
      logf("host-exec ms=%llu host=%d guest=%d loadUs=%llu holdUs=%llu setupUs=%llu beforePtKiB=%d ptKiB=%d program=%s",
           enter / 1000, getpid(), self().pid, loaded - exec_start, resumed - loaded, enter - resumed,
           before_pt, honguo::pageTablesKiB(), leaf ? leaf + 1 : resolved);
-@@ -1991,6 +2075,19 @@ void on_exit(int status) {
+@@ -1991,6 +2083,19 @@ void on_exit(int status) {
    if (!g_ending.compare_exchange_strong(none, gettid(), std::memory_order_acq_rel)) stay_if_ending();
    if (g) {
  #if defined(__OHOS__) && defined(HONGUO_DEBUG_FAULTS)
@@ -687,7 +693,7 @@ index ea5c4e6..606358f 100644
      if (log_on(Log::kFrames))
        logf("host-exit ms=%llu host=%d guest=%d status=%#x", honguo::monotonicUs() / 1000,
             getpid(), self().pid, status);
-@@ -2197,6 +2294,11 @@ bool is_protected_daemon(const char* path) {
+@@ -2197,6 +2302,11 @@ bool is_protected_daemon(const char* path) {
        "/usr/libexec/idroid-dns",
        "/usr/libexec/idroid-location",
        "/usr/libexec/idroid-cellular",
@@ -699,7 +705,7 @@ index ea5c4e6..606358f 100644
        "/usr/libexec/idroid-anisette",
        "/usr/libexec/idroid-nacd",
        "/usr/libexec/cameracaptured",
-@@ -2284,6 +2386,171 @@ bool is_early_shed_appex(const char* path) {
+@@ -2284,6 +2394,191 @@ bool is_early_shed_appex(const char* path) {
           bundle.find("Complication") != std::string_view::npos;
  }
  
@@ -744,6 +750,22 @@ index ea5c4e6..606358f 100644
 +static_assert(!phone_system_application("/Applications/.app/Test"));
 +static_assert(!phone_system_application("/Applications/One.app/"));
 +static_assert(!phone_system_application("/private/var/tmp/Preferences.app/Preferences"));
++
++// RunningBoard sets task role 1 for a foreground UI. Check under the
++// existing process lock only on a matching launch, never on input.
++bool phone_foreground_app() {
++  shm::Hold hold(g->lock);
++  for (const auto& p : g->procs) {
++    if (!p.used || p.exited || p.hold.held || p.task_role != 1) continue;
++    std::string_view path(p.path);
++    if (path.starts_with("/private/")) path.remove_prefix(8);
++    const bool application = phone_system_application(path) ||
++        (path.starts_with(kAppsDir) && path.substr(0, path.rfind('/')).ends_with(".app"));
++    // Apply iDroid's exclusions for InputUI, Spotlight and extensions.
++    if (launch_boost::should_boost(p.path, application)) return true;
++  }
++  return false;
++}
 +
 +// Match the exact system executables. Guest applications can reuse leaf names.
 +constexpr bool phone_poster_provider(std::string_view path) {
@@ -798,7 +820,7 @@ index ea5c4e6..606358f 100644
 +  // Protecting only the coordinator left it retrying every ten seconds.
 +  // Do not launch anything here or extend this beyond the initial window.
 +  if (stage == honguo::PhoneWork::FirstInteraction || stage == honguo::PhoneWork::Idle)
-+    return path == "/usr/libexec/manageddeviced" ||
++    return path == "/usr/libexec/manageddeviced" || path == "/System/Library/TextInput/kbd" ||
 +           path == "/usr/libexec/containermanagerd_system" ||
 +           (stage == honguo::PhoneWork::FirstInteraction && phone_install_service(path));
 +  return stage == honguo::PhoneWork::Installing && phone_install_service(path);
@@ -845,6 +867,10 @@ index ea5c4e6..606358f 100644
 +static_assert(!phone_boot_service("/usr/libexec/installd", honguo::PhoneWork::OpeningHome));
 +static_assert(!phone_boot_service("/usr/libexec/installd", honguo::PhoneWork::Idle));
 +static_assert(!phone_boot_service("/Applications/A.app/installd", honguo::PhoneWork::FirstInteraction));
++static_assert(phone_boot_score("/System/Library/TextInput/kbd", honguo::PhoneWork::FirstInteraction) == 0);
++static_assert(phone_boot_score("/System/Library/TextInput/kbd", honguo::PhoneWork::Idle) == 0);
++static_assert(phone_boot_score("/System/Library/TextInput/kbd", honguo::PhoneWork::Starting) == -1);
++static_assert(phone_boot_score("/Applications/Other.app/kbd", honguo::PhoneWork::Idle) == -1);
 +static_assert(phone_boot_service("/usr/libexec/manageddeviced", honguo::PhoneWork::FirstInteraction));
 +
 +// News timelines and background controls on 24B156 don't have "Widget"
@@ -871,7 +897,7 @@ index ea5c4e6..606358f 100644
  ShedLevels shed_levels(long total_kb) {
    ShedLevels l{12, 12, 6, 3};
    if (total_kb <= 0) return l;
-@@ -2315,10 +2582,86 @@ int shed_tier(const char* path, long pct, const ShedLevels& levels, bool busy) {
+@@ -2315,10 +2610,86 @@ int shed_tier(const char* path, long pct, const ShedLevels& levels, bool busy) {
  }
  
  int oom_score_adj(const char* path, bool suspended) {
@@ -958,7 +984,7 @@ index ea5c4e6..606358f 100644
  #endif
    if (is_webkit_helper(gp)) return 200;  // on macOS in an .xpc, not an extension
    if (gp.find(".appex/") != std::string_view::npos) return 500;
-@@ -2439,6 +2782,14 @@ IdleExitPolicy idle_exit_policy(int64_t uptime_ns, int64_t hidden_for_ns, int li
+@@ -2439,6 +2810,14 @@ IdleExitPolicy idle_exit_policy(int64_t uptime_ns, int64_t hidden_for_ns, int li
    // XNU disables the long-idle reaper on macOS (MEMORYSTATUS_REAPER_ENABLED_DEFAULT = FALSE).
    if (is_mac) return p;
    constexpr int64_t kSec = 1000000000LL;
@@ -973,7 +999,7 @@ index ea5c4e6..606358f 100644
    // Let boot and initial migrations settle before proactive idle-exit begins.
    if (uptime_ns < 90 * kSec) return p;
    // XNU's long-idle reaper defaults to 300 s (MEMORYSTATUS_REAPER_MIN_AGE_SECS_DEFAULT) below
-@@ -2743,13 +3094,18 @@ bool shed_picked_suspended_app(int32_t pid, pid_t host, int64_t expected_held_si
+@@ -2743,13 +3122,18 @@ bool shed_picked_suspended_app(int32_t pid, pid_t host, int64_t expected_held_si
  }
  
  bool reap_picked_idle_exit(int32_t pid, pid_t host, int64_t now, int64_t min_idle_ns,
@@ -994,7 +1020,7 @@ index ea5c4e6..606358f 100644
        (allow_early_appex &&
         is_reapable_idle_managed_appex(p->path, p->dirty, p->memstat, held, p->held_since_ns, now,
                                        min_idle_ns));
-@@ -2761,6 +3117,71 @@ bool reap_picked_idle_exit(int32_t pid, pid_t host, int64_t now, int64_t min_idl
+@@ -2761,6 +3145,72 @@ bool reap_picked_idle_exit(int32_t pid, pid_t host, int64_t now, int64_t min_idl
    return false;
  }
  
@@ -1004,22 +1030,13 @@ index ea5c4e6..606358f 100644
 +// Keep iDroid's normal suspension and shedding. Defer only its extra host penalty,
 +// for one interactive app and at most 45 s. This never requests a negative score.
 +constexpr int64_t kPhoneSwitchNs = 45'000'000'000LL;
-+constexpr bool phone_switch_budget(MemoryPressure sample, unsigned tables, bool hidden, bool installing) {
-+  return !sample.incomplete && sample.level >= 18 && tables && tables < 338u * 1024 &&
-+         !hidden && !installing;
-+}
-+static_assert(phone_switch_budget({24, false}, 320 * 1024, false, false));
-+static_assert(!phone_switch_budget({17, false}, 320 * 1024, false, false));
-+static_assert(!phone_switch_budget({24, false}, 338 * 1024, false, false));
-+static_assert(!phone_switch_budget({24, false}, 320 * 1024, false, true));
-+static_assert(!phone_switch_budget({24, false}, 320 * 1024, true, false));
-+
-+bool phone_can_keep_recent(MemoryPressure pressure) {
++bool phone_can_keep_recent(int64_t now, MemoryPressure pressure, honguo::PhoneSwitchBudget& budget) {
 +  const auto* h = honguo::cache_text::history;
 +  return h && h->phoneLean && identity::phone() &&
-+         phone_switch_budget(pressure, h->phoneTablesKiB.load(std::memory_order_relaxed),
-+                             g->panel_hidden.load(std::memory_order_relaxed),
-+                             h->phoneWork.load(std::memory_order_relaxed) == honguo::PhoneWork::Installing);
++         budget.retain(now, pressure.level, pressure.incomplete,
++                       h->phoneTablesKiB.load(std::memory_order_relaxed),
++                       g->panel_hidden.load(std::memory_order_relaxed),
++                       h->phoneWork.load(std::memory_order_relaxed) == honguo::PhoneWork::Installing);
 +}
 +
 +// All accesses to the retained PID are under g->lock. Verify the same guest
@@ -1044,9 +1061,19 @@ index ea5c4e6..606358f 100644
 +  // too, including workers that were running before the inbox was signalled.
 +  const auto work = history->phoneWork.load(std::memory_order_relaxed);
 +  shm::Hold h(g->lock);
-+  if (g->phone_recent_pid &&
-+      (!phone_can_keep_recent(sample) || now < g->phone_recent_at ||
-+       now - g->phone_recent_at >= kPhoneSwitchNs)) phone_release_recent_locked();
++  if (g->phone_recent_pid) {
++    const auto tables = history->phoneTablesKiB.load(std::memory_order_relaxed);
++    const auto hidden = g->panel_hidden.load(std::memory_order_relaxed);
++    const auto age = now - g->phone_recent_at;
++    const bool keep = g->phone_switch.retain(now, sample.level, sample.incomplete, tables, hidden,
++                                             work == honguo::PhoneWork::Installing);
++    if (!keep || age < 0 || age >= kPhoneSwitchNs) {
++      ILOG(kFrames, "host-recent budget pid=%d spentMs=%lld tables=%u available=%d unknown=%d hidden=%d work=%u",
++           g->phone_recent_pid, static_cast<long long>(age / 1000000), unsigned(tables),
++           int(sample.level), int(sample.incomplete), int(hidden), unsigned(work));
++      phone_release_recent_locked();
++    }
++  }
 +  const auto before = g->phone_work;
 +  if (before == work) return;
 +  g->phone_work = work;
@@ -1066,7 +1093,7 @@ index ea5c4e6..606358f 100644
  void shed_under_pressure() {
    static std::atomic<int64_t> last_ns{0};
    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
-@@ -2784,6 +3205,9 @@ void shed_under_pressure() {
+@@ -2784,6 +3234,9 @@ void shed_under_pressure() {
      fclose(f);
    }
    const auto pressure = memory_pressure().sample(total_kb, avail_kb);
@@ -1076,7 +1103,7 @@ index ea5c4e6..606358f 100644
    if (pressure.incomplete) {
      g->pressure.store(pressure);
      return;
-@@ -2826,7 +3250,20 @@ void shed_under_pressure() {
+@@ -2826,7 +3279,20 @@ void shed_under_pressure() {
                                ? swap_pressure_policy(total_kb, avail_kb, swap_total_kb, swap_free_kb,
                                                       hidden_for, is_mac, live_procs)
                                : SwapPressurePolicy{};
@@ -1098,7 +1125,7 @@ index ea5c4e6..606358f 100644
    const int orig_budget = shed_budget(total_kb, avail_kb, swap_total_kb, swap_free_kb, early_appex);
    const int swap_tier0_cap =
        (sp.shed_idle_daemons && early_appex > sp.early_appex_limit)
-@@ -2897,7 +3334,10 @@ void shed_under_pressure() {
+@@ -2897,7 +3363,10 @@ void shed_under_pressure() {
          ++n;
        }
        if (iep.budget > 0) {
@@ -1110,7 +1137,7 @@ index ea5c4e6..606358f 100644
            idle_cands[nidle].pid = p.pid;
            idle_cands[nidle].host = p.host_pid;
            idle_cands[nidle].tier = 0;
-@@ -3034,7 +3474,7 @@ void shed_under_pressure() {
+@@ -3034,7 +3503,7 @@ void shed_under_pressure() {
        if (!history.may_shed(idle_cands[i].path, now, /*severe=*/false)) continue;
        if (!idle_history.may_reap(idle_cands[i].path, idle_cands[i].stamp_ns)) continue;
        if (!reap_picked_idle_exit(idle_cands[i].pid, idle_cands[i].host, now, iep.min_idle_ns,
@@ -1119,7 +1146,7 @@ index ea5c4e6..606358f 100644
          continue;
        }
        ++idle_killed;
-@@ -3355,6 +3795,16 @@ static bool poll_children(bool* exiting = nullptr) {
+@@ -3355,6 +3824,16 @@ static bool poll_children(bool* exiting = nullptr) {
        shm::Hold h(g->lock);
        Proc& p = g->procs[kids[i].slot];
        if (!p.used || p.spawn_pending || p.pid != kids[i].pid || p.host_pid != kids[i].host) continue;
@@ -1136,7 +1163,7 @@ index ea5c4e6..606358f 100644
        // A host kill can interrupt on_exit between exit_ready and quiescing readers.
        p.readers_stopped = true;
        if (!p.exited) {
-@@ -3839,6 +4289,64 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
+@@ -3839,6 +4318,35 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
    // The caller may drop its last send right immediately after spawn returns.
    // Reuse the session setup handshake to wait until the child has copied it.
    const bool wait_setup = want_setsid || has_fileports;
@@ -1159,37 +1186,8 @@ index ea5c4e6..606358f 100644
 +  }
 +  if (phone_table_pressure() && !phone_poster_provider(spawn_path)) {
 +    auto* h = honguo::cache_text::history;
-+    bool preview = honguo::deferSearchPreview(spawn_path, h->phoneWork.load(std::memory_order_relaxed), false);
-+    if (preview) {
-+      const auto direct = h->phoneSearchDirectUs.load(std::memory_order_acquire);
-+      auto input = h->phoneSearchInputUs.load(std::memory_order_acquire);
-+      const auto now = honguo::monotonicUs();
-+      if (honguo::recentSearchInput(direct, now)) {
-+        preview = false;
-+      } else if (honguo::recentSearchInput(input, now)) {
-+        // A pull inside an app can look exactly like Home Search. Consult
-+        // RunningBoard only for this one spawn, never on the input reader.
-+        preview = false;
-+        {
-+          shm::Hold guard(g->lock);
-+          for (const auto& p : g->procs) {
-+            if (!p.used || p.exited || p.hold.held) continue;
-+            if (!strcmp(p.path, "/Applications/Preferences.app/Preferences"))
-+              logf("touch-eval role=%d priority=%d", p.task_role, p.memstat.current_effective_priority());
-+            if (p.task_role != 1 || !launch_boost::should_boost(p.path, true)) continue;
-+            const std::string_view path(p.path);
-+            if (phone_system_application(path) || (path.find(kAppsDir) != path.npos &&
-+                path.substr(0, path.rfind('/')).ends_with(".app"))) {
-+              preview = true;
-+              break;
-+            }
-+          }
-+        }
-+        logf("touch-eval in-app=%d", int(preview));
-+        // Discard only the observed gesture. A newer Home gesture wins.
-+        if (preview) h->phoneSearchInputUs.compare_exchange_strong(input, 0, std::memory_order_relaxed);
-+      }
-+    }
++    const auto work = h->phoneWork.load(std::memory_order_relaxed);
++    const bool preview = h->phoneSearch.defer(spawn_path, work, honguo::monotonicUs(), phone_foreground_app);
 +    if (preview || is_early_shed_appex(spawn_path) || phone_background_control(spawn_path)) {
 +      if (preview && !h->phoneSearchDeferred.exchange(true, std::memory_order_relaxed))
 +        logf("host-search deferred prelaunch");
@@ -1247,39 +1245,20 @@ index ea5c4e6..606358f 100644
      target_hpid = target->host_pid;
      if (target_gpgid == target_gpid) {
        target_hpgid = target->host_pid;
-@@ -5845,6 +6385,10 @@ trap::Sys set_darwin_role(int32_t pid, int32_t darwin_role) {
-   if (!p || p->exited) return trap::Sys::fail(d::ESRCH_);
-   if (!may_access_role(*p)) return trap::Sys::fail(d::EPERM_);
-   p->task_role = kRoleOfDarwinRole[darwin_role];
-+#if defined(__OHOS__) && defined(HONGUO_DEBUG_FAULTS)
-+  if (!strcmp(p->path, "/Applications/Preferences.app/Preferences"))
-+    logf("role-eval from-prio=%d", p->task_role);
-+#endif
-   return trap::Sys::ok();
- }
- 
-@@ -6252,6 +6796,10 @@ bool set_task_role_of_pid(int32_t pid, int32_t role) {
-   Proc* p = by_pid(pid);
-   if (!p || p->exited) return false;
-   p->task_role = role;
-+#if defined(__OHOS__) && defined(HONGUO_DEBUG_FAULTS)
-+  if (!strcmp(p->path, "/Applications/Preferences.app/Preferences"))
-+    logf("role-eval from-task=%d", p->task_role);
-+#endif
-   return true;
- }
- 
-@@ -6290,10 +6838,28 @@ trap::Sys pid_suspend_resume(int32_t pid, bool suspend) {
+@@ -6290,10 +6830,31 @@ trap::Sys pid_suspend_resume(int32_t pid, bool suspend) {
        p->held_since_ns = now_ns > 0 ? now_ns : 1;
        __atomic_store_n(&p->hold.held, 1, __ATOMIC_RELEASE);
        const int next = process_score(*p, true);
 +#if defined(__OHOS__) && defined(HONGUO_DEBUG_FAULTS)
-+      if (next == 600 && process_score(*p, false) == 0 && phone_can_keep_recent(memory_pressure()) &&
++      honguo::PhoneSwitchBudget budget;
++      if (next == 600 && process_score(*p, false) == 0 &&
++          phone_can_keep_recent(now_ns, memory_pressure(), budget) &&
 +          (strstr(p->path, kAppsDir) || phone_system_application(p->path)) &&
 +          is_sheddable_suspended_app(p->path, true, p->held_since_ns, now_ns, 0)) {
 +        phone_release_recent_locked();
 +        g->phone_recent_pid = p->pid;
 +        g->phone_recent_at = p->held_since_ns;
++        g->phone_switch = budget;
 +        ILOG(kFrames, "host-recent hold pid=%d", p->pid);
 +        return trap::Sys::ok();
 +      }

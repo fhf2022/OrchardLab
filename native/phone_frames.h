@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace orchard::frames {
 // The normal iDroid panel socket still carries input, power and control
@@ -40,10 +42,46 @@ struct alignas(64) Exchange {
     }
 };
 static_assert(std::atomic<uint32_t>::is_always_lock_free);
+// Each bit covers one 32-pixel span in this row. The last span is
+// shorter. A native window may return any of its buffers, so combine
+// damage since that buffer was last drawn, not just since the last post.
+using Damage = std::array<uint32_t, height>;
+inline constexpr uint32_t span = 32;
+// Keep a zero sentinel above the last span for the trailing-zero scan.
+static_assert(width && width <= 31 * span);
+inline constexpr uint32_t allSpans = (1u << ((width + span - 1) / span)) - 1;
+
+struct DamageHistory {
+    static constexpr uint64_t capacity = 8;
+    std::array<Damage, capacity> changes{};
+
+    size_t copy(uint8_t *dst, size_t stride, const uint8_t *src,
+                uint64_t previous, uint64_t currentRevision) const {
+        size_t written = 0;
+        for (size_t y = 0; y < height; ++y) {
+            uint32_t mask = 0;
+            for (auto i = previous; i < currentRevision; ++i)
+                mask |= changes[(i + 1) % capacity][y];
+            mask &= allSpans;
+            while (mask) {
+                const auto first = __builtin_ctz(mask);
+                const auto end = first + __builtin_ctz(~(mask >> first));
+                const size_t start = first * span * 4;
+                const size_t limit = end * span < width ? end * span : width;
+                const size_t n = limit * 4 - start;
+                std::memcpy(dst + y * stride + start, src + y * width * 4 + start, n);
+                written += n;
+                mask &= ~((1u << end) - 1);
+            }
+        }
+        return written;
+    }
+};
+
 struct alignas(64) Plane {
     uint64_t started, converted;
     uint64_t serial;
-    uint32_t top, bottom; // changed rows in [top, bottom) vs serial - 1
+    Damage damage; // vs serial - 1
     alignas(64) uint8_t pixels[bytes];
 };
 struct Pool {
@@ -77,10 +115,9 @@ public:
     uint32_t limit() const { return pool ? scanLimit(pool->state.scanLimit) : 60; }
     const uint8_t* previous() const { return last; }
     void reset() { last = nullptr; }
-    bool publish(Plane& ready, uint32_t top = 0, uint32_t bottom = height) {
+    bool publish(Plane& ready) {
         ready.serial = ++pool->state.serial;
-        ready.top = last ? top : 0;
-        ready.bottom = last ? bottom : height;
+        if (!last) ready.damage.fill(allSpans);
         last = ready.pixels;
         return pool->state.publish();
     }
